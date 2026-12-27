@@ -70,12 +70,37 @@ test("app host is not redirected by the www canonicalization middleware", async 
   }
 });
 
+/** Google-style robots path match: prefix unless pattern ends with `$`. */
+function robotsPathMatches(pattern, pathname) {
+  if (pattern.endsWith("$")) {
+    return pathname === pattern.slice(0, -1);
+  }
+  return pathname.startsWith(pattern);
+}
+
+function robotsDisallowPatterns(robotsText) {
+  return [...robotsText.matchAll(/^Disallow:\s*(\S+)/gm)].map((match) => match[1]);
+}
+
+function isPathDisallowed(pathname, robotsText) {
+  return robotsDisallowPatterns(robotsText).some((pattern) => robotsPathMatches(pattern, pathname));
+}
+
 test("robots.txt and sitemap.xml keep non-www canonical marketing URLs", async () => {
   const app = await startApp();
   try {
     const robots = await (await fetch(`${app.baseUrl}/robots.txt`, { headers: marketingHost })).text();
     assert.match(robots, /Sitemap: https:\/\/splitsheetstudio\.test\/sitemap\.xml/);
     assert.equal(robots.includes("www.splitsheetstudio.test"), false);
+    assert.match(robots, /^Disallow: \/split-sheet\/$/m);
+    assert.match(robots, /^Disallow: \/split-sheet\$$/m);
+    assert.equal(/^Disallow: \/split-sheet$/m.test(robots), false, "bare Disallow: /split-sheet must not block /split-sheet-* landings");
+    assert.equal(isPathDisallowed("/split-sheet", robots), true);
+    assert.equal(isPathDisallowed("/split-sheet/", robots), true);
+    assert.equal(isPathDisallowed("/split-sheet/sign/abc", robots), true);
+    assert.equal(isPathDisallowed("/split-sheet-app-comparison", robots), false);
+    assert.equal(isPathDisallowed("/admin", robots), true);
+    assert.equal(isPathDisallowed("/account", robots), true);
 
     const sitemap = await (await fetch(`${app.baseUrl}/sitemap.xml`, { headers: marketingHost })).text();
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/free-split-sheet-template</);
@@ -83,6 +108,16 @@ test("robots.txt and sitemap.xml keep non-www canonical marketing URLs", async (
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/split-sheet-app-comparison</);
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/remote-split-sheet-signing</);
     assert.equal(sitemap.includes("www.splitsheetstudio.test"), false);
+
+    const sitemapPaths = [...sitemap.matchAll(/<loc>https:\/\/splitsheetstudio\.test([^<]*)<\/loc>/g)].map((match) => match[1] || "/");
+    assert.ok(sitemapPaths.length > 0, "sitemap should list at least one URL");
+    for (const pathname of sitemapPaths) {
+      assert.equal(
+        isPathDisallowed(pathname, robots),
+        false,
+        `sitemap URL ${pathname} must not match a robots.txt Disallow rule`
+      );
+    }
 
     const home = await (await fetch(`${app.baseUrl}/`, { headers: marketingHost })).text();
     assert.match(home, /<link rel="canonical" href="https:\/\/splitsheetstudio\.com\/">/);
