@@ -2942,7 +2942,9 @@ app.use((req, res, next) => {
 app.get("/robots.txt", (req, res) => {
   res.type("text/plain");
   if (!isMarketingHost(req)) return res.send("User-agent: *\nDisallow: /\n");
-  return res.send(`User-agent: *\nAllow: /\nAllow: /llms.txt\nDisallow: /admin\nDisallow: /account\nDisallow: /split-sheet\nSitemap: ${marketingSiteUrl("/sitemap.xml")}\n`);
+  // Prefix match: bare "/split-sheet" also blocked "/split-sheet-*" marketing pages.
+  // Anchor exact app root and its subpaths only; leave "/split-sheet-*" landings crawlable.
+  return res.send(`User-agent: *\nAllow: /\nAllow: /llms.txt\nDisallow: /admin\nDisallow: /account\nDisallow: /split-sheet/\nDisallow: /split-sheet$\nSitemap: ${marketingSiteUrl("/sitemap.xml")}\n`);
 });
 app.get("/sitemap.xml", publicPageLimiter, (req, res) => {
   if (!isMarketingHost(req)) return res.status(404).type("text/plain").send("Not found");
