@@ -2959,6 +2959,8 @@ app.get("/sitemap.xml", publicPageLimiter, (req, res) => {
     pathname,
     lastmod: ["/about", "/contact", "/featured"].includes(pathname)
       ? "2026-12-04"
+      : pathname === "/split-sheet-generator"
+        ? "2026-12-28"
       : month1SeoPaths.includes(pathname)
         ? "2026-12-20"
         : "2026-09-13",

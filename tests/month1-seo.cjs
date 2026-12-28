@@ -305,7 +305,8 @@ test("remote split sheet signing landing page keeps SEO metadata, FAQ JSON-LD, a
     const freeTemplate = await (await fetch(`${app.baseUrl}/free-split-sheet-template`, { headers: marketingHost })).text();
     assert.match(freeTemplate, /href="\/split-sheet-app-comparison"/);
     assert.match(freeTemplate, /href="\/remote-split-sheet-signing"/);
-    assert.match(freeTemplate, /href="\/split-sheet-generator"/);
+    assert.match(freeTemplate, /href="\/blog\/music-split-sheet-template"/);
+    assert.equal((freeTemplate.match(/href="\/split-sheet-generator"/g) || []).length, 2, "expected body and footer generator links");
 
     const vstLanding = await (await fetch(`${app.baseUrl}/vst-split-sheet-plugin`, { headers: marketingHost })).text();
     assert.match(vstLanding, /href="\/split-sheet-app-comparison"/);
@@ -378,6 +379,7 @@ test("split sheet generator landing page keeps SEO metadata, FAQ JSON-LD, crawla
 
     const remote = await (await fetch(`${app.baseUrl}/remote-split-sheet-signing`, { headers: marketingHost })).text();
     assert.match(remote, /href="\/split-sheet-generator"/);
+    assert.match(remote, /href="\/blog\/remote-collaboration-split-sheets"/);
   } finally {
     await app.stop();
   }
