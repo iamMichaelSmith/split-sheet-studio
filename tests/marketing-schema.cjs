@@ -93,6 +93,7 @@ test("marketing pages expose FAQ, organization, software, and breadcrumb schema 
       { path: "/vst-split-sheet-plugin", faq: true, software: true, breadcrumb: true },
       { path: "/split-sheet-app-comparison", faq: true, software: true, breadcrumb: true },
       { path: "/remote-split-sheet-signing", faq: true, software: true, breadcrumb: true },
+      { path: "/split-sheet-generator", faq: true, software: true, breadcrumb: true },
       { path: "/about", faq: true, software: false, breadcrumb: true },
       { path: "/contact", faq: true, software: false, breadcrumb: true },
       { path: "/support", faq: true, software: false, breadcrumb: true },
@@ -154,6 +155,7 @@ test("marketing pages expose FAQ, organization, software, and breadcrumb schema 
     assert.match(sitemap, /\/vst-split-sheet-plugin/);
     assert.match(sitemap, /\/split-sheet-app-comparison/);
     assert.match(sitemap, /\/remote-split-sheet-signing/);
+    assert.match(sitemap, /\/split-sheet-generator/);
 
     const signup = await fetch(`${app.baseUrl}/signup`);
     assert.equal(signup.status, 200);

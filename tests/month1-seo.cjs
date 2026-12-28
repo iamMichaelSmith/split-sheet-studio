@@ -99,6 +99,7 @@ test("robots.txt and sitemap.xml keep non-www canonical marketing URLs", async (
     assert.equal(isPathDisallowed("/split-sheet/", robots), true);
     assert.equal(isPathDisallowed("/split-sheet/sign/abc", robots), true);
     assert.equal(isPathDisallowed("/split-sheet-app-comparison", robots), false);
+    assert.equal(isPathDisallowed("/split-sheet-generator", robots), false);
     assert.equal(isPathDisallowed("/admin", robots), true);
     assert.equal(isPathDisallowed("/account", robots), true);
 
@@ -107,6 +108,7 @@ test("robots.txt and sitemap.xml keep non-www canonical marketing URLs", async (
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/vst-split-sheet-plugin</);
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/split-sheet-app-comparison</);
     assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/remote-split-sheet-signing</);
+    assert.match(sitemap, /https:\/\/splitsheetstudio\.test\/split-sheet-generator</);
     assert.equal(sitemap.includes("www.splitsheetstudio.test"), false);
 
     const sitemapPaths = [...sitemap.matchAll(/<loc>https:\/\/splitsheetstudio\.test([^<]*)<\/loc>/g)].map((match) => match[1] || "/");
@@ -303,10 +305,79 @@ test("remote split sheet signing landing page keeps SEO metadata, FAQ JSON-LD, a
     const freeTemplate = await (await fetch(`${app.baseUrl}/free-split-sheet-template`, { headers: marketingHost })).text();
     assert.match(freeTemplate, /href="\/split-sheet-app-comparison"/);
     assert.match(freeTemplate, /href="\/remote-split-sheet-signing"/);
+    assert.match(freeTemplate, /href="\/split-sheet-generator"/);
 
     const vstLanding = await (await fetch(`${app.baseUrl}/vst-split-sheet-plugin`, { headers: marketingHost })).text();
     assert.match(vstLanding, /href="\/split-sheet-app-comparison"/);
     assert.match(vstLanding, /href="\/remote-split-sheet-signing"/);
+    assert.match(vstLanding, /href="\/split-sheet-generator"/);
+  } finally {
+    await app.stop();
+  }
+});
+
+test("split sheet generator landing page keeps SEO metadata, FAQ JSON-LD, crawlability, and cross-links", async () => {
+  const app = await startApp();
+  try {
+    const response = await fetch(`${app.baseUrl}/split-sheet-generator`, { headers: marketingHost });
+    assert.equal(response.status, 200);
+    assert.equal((response.headers.get("x-robots-tag") || "").includes("noindex"), false);
+    const html = await response.text();
+    assert.match(html, /<link rel="canonical" href="https:\/\/splitsheetstudio\.com\/split-sheet-generator">/);
+    assert.match(html, /property="og:url" content="https:\/\/splitsheetstudio\.com\/split-sheet-generator"/);
+    assert.match(html, /name="twitter:card" content="summary_large_image"/);
+    assert.equal(html.includes("www.splitsheetstudio.com"), false);
+    assert.equal((html.match(/<h1[\s>]/g) || []).length, 1);
+
+    const text = visibleText(html);
+    assert.match(text, /split sheet generator/i);
+    assert.match(text, /online split sheet maker/i);
+    assert.match(text, /music split sheet/i);
+    assert.match(text, /3 split sheets/);
+    assert.match(text, /\$7/);
+    assert.match(text, /\$70/);
+    assert.match(text, /\$19/);
+    assert.match(text, /\$190/);
+    assert.match(text, /Windows VST3/);
+    assert.match(text, /100%/);
+    assert.match(text, /IPI/);
+    assert.equal(/Mac AU plugin is available/i.test(text), false);
+    assert.equal(/AAX support is included/i.test(text), false);
+
+    assert.match(html, /href="\/pricing"/);
+    assert.match(html, /href="\/free-split-sheet-template"/);
+    assert.match(html, /href="\/vst-split-sheet-plugin"/);
+    assert.match(html, /href="\/split-sheet-app-comparison"/);
+    assert.match(html, /href="\/remote-split-sheet-signing"/);
+    assert.match(html, /href="\/blog\/producer-splits-explained"/);
+    assert.match(html, /href="[^"]*\/signup"/);
+    assert.equal(html.includes("https://splitsheetstudio.com/plugin"), false);
+    assert.equal(html.includes("https://www.splitsheetstudio.com"), false);
+
+    const nodes = jsonLdNodes(html);
+    assert.ok(nodes.some((node) => node["@type"] === "WebPage" && String(node.url).endsWith("/split-sheet-generator")));
+    assert.ok(nodes.some((node) => node["@type"] === "SoftwareApplication"));
+    assert.ok(nodes.some((node) => node["@type"] === "FAQPage"));
+    assert.ok(nodes.some((node) => node["@type"] === "BreadcrumbList"));
+    assert.ok(nodes.some((node) => node["@type"] === "Organization"));
+    const faq = nodes.find((node) => node["@type"] === "FAQPage");
+    assert.ok(faq.mainEntity.length >= 8);
+    for (const entity of faq.mainEntity) {
+      assert.ok(text.includes(entity.name), `hidden question: ${entity.name}`);
+      assert.ok(text.includes(entity.acceptedAnswer.text), `hidden answer: ${entity.name}`);
+    }
+
+    const robots = await (await fetch(`${app.baseUrl}/robots.txt`, { headers: marketingHost })).text();
+    assert.equal(isPathDisallowed("/split-sheet-generator", robots), false);
+
+    const llms = await (await fetch(`${app.baseUrl}/llms.txt`, { headers: marketingHost })).text();
+    assert.match(llms, /https:\/\/splitsheetstudio\.test\/split-sheet-generator/);
+
+    const comparison = await (await fetch(`${app.baseUrl}/split-sheet-app-comparison`, { headers: marketingHost })).text();
+    assert.match(comparison, /href="\/split-sheet-generator"/);
+
+    const remote = await (await fetch(`${app.baseUrl}/remote-split-sheet-signing`, { headers: marketingHost })).text();
+    assert.match(remote, /href="\/split-sheet-generator"/);
   } finally {
     await app.stop();
   }

@@ -560,6 +560,64 @@ function remoteSigningGraph(email) {
   ]);
 }
 
+const splitSheetGeneratorFaqs = [
+  {
+    question: "What is an online split sheet generator?",
+    answer: "An online split sheet generator is a web tool that builds a music split sheet: who owns the song, in what share, and who signed. Split Sheet Studio lets you add collaborators, set writer, publisher, and master percentages that each total 100 percent, collect e-signatures in the room or by secure link, and deliver one final PDF."
+  },
+  {
+    question: "Who uses a music split sheet generator before release?",
+    answer: "Artists, producers, songwriters, managers, and recording studios use one before release or licensing talks so credits, PRO and IPI details, and ownership percentages are agreed and signed while the deal is still clear."
+  },
+  {
+    question: "Does the generator check that percentages total 100 percent?",
+    answer: "Yes. When the sheet covers songwriting and publishing, writer shares must total 100 percent and publisher shares must total 100 percent. When it covers the master recording, those master shares must total 100 percent too. The app will not send a sheet that misses those totals."
+  },
+  {
+    question: "Can I collect e-signatures and export a PDF?",
+    answer: "Yes. Sign in the room or email each contributor a secure link. The sheet stays pending until required signatures are in, pending signers get reminder emails a few times, and after the last signature the completed PDF goes to the selected recipients."
+  },
+  {
+    question: "Is there a free split sheet generator plan?",
+    answer: "Yes. Free includes 3 split sheets sent per month on the Split Sheet Studio website, including remote signature links and final PDF delivery. Creator is $7/month or $70/year for 50 sheets. Studio is $19/month or $190/year for unlimited sheets. Both paid plans include the Windows VST3 plugin and standalone Windows app during launch."
+  },
+  {
+    question: "Does Split Sheet Studio work inside a DAW?",
+    answer: "On Creator and Studio plans, a Windows VST3 plugin and standalone Windows app connect to the same hosted account as the website. The plugin works in compatible 64-bit Windows DAWs that host VST3 effects. There is no Mac AU, Mac VST3, or Pro Tools AAX support in the current release."
+  },
+  {
+    question: "Does a split sheet generator register my song?",
+    answer: "No. Split Sheet Studio records the ownership you agreed to. Registration with a PRO, The MLC, or the U.S. Copyright Office is a separate step, and the app does not estimate streaming payouts."
+  },
+  {
+    question: "Do collaborators need to pay to sign?",
+    answer: "No. Invited contributors can use a free Split Sheet Studio account with the invitation email to review and sign. No payment is required to sign."
+  }
+];
+
+function splitSheetGeneratorGraph(email) {
+  return graph([
+    organizationNode(email),
+    websiteNode(),
+    breadcrumbNode([
+      { name: "Home", path: "/" },
+      { name: "Split sheet generator", path: "/split-sheet-generator" }
+    ]),
+    {
+      "@type": "WebPage",
+      "@id": `${SITE}/split-sheet-generator#webpage`,
+      url: `${SITE}/split-sheet-generator`,
+      name: "Online Music Split Sheet Generator",
+      description: "Generate music split sheets online. Add collaborators, lock master and publishing percentages at 100%, collect e-signatures, and export a final PDF with Split Sheet Studio.",
+      isPartOf: { "@id": `${SITE}/#website` },
+      about: { "@id": ORGANIZATION_ID },
+      primaryImageOfPage: `${SITE}/vst-contributors.png`
+    },
+    softwareApplicationNode(),
+    faqNode(splitSheetGeneratorFaqs)
+  ]);
+}
+
 module.exports = {
   SITE,
   aboutFaqs,
@@ -586,6 +644,8 @@ module.exports = {
   pricingGraph,
   remoteSigningFaqs,
   remoteSigningGraph,
+  splitSheetGeneratorFaqs,
+  splitSheetGeneratorGraph,
   softwareApplicationNode,
   supportFaqs,
   supportGraph,

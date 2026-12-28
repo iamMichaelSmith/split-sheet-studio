@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Online Music Split Sheet Generator | Split Sheet Studio</title>
+  <meta name="description" content="Generate music split sheets online. Add collaborators, lock master and publishing percentages at 100%, collect e-signatures, and export a final PDF with Split Sheet Studio.">
+  <link rel="canonical" href="https://splitsheetstudio.com/split-sheet-generator">
+  <meta name="theme-color" content="#171311">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Online Music Split Sheet Generator | Split Sheet Studio">
+  <meta property="og:description" content="Generate music split sheets online. Add collaborators, lock master and publishing percentages at 100%, collect e-signatures, and export a final PDF with Split Sheet Studio.">
+  <meta property="og:url" content="https://splitsheetstudio.com/split-sheet-generator">
+  <meta property="og:image" content="<%= socialImageUrl %>">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Online Music Split Sheet Generator | Split Sheet Studio">
+  <meta name="twitter:description" content="An online split sheet maker for artists, producers, and songwriters who need signed ownership before release.">
+  <meta name="twitter:image" content="<%= socialImageUrl %>">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/premium.css">
+  <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.splitSheetGeneratorGraph(supportEmail)) %></script>
+</head>
+<body class="premium-site"><div class="premium-shell">
+  <%- include('partials/site-nav') %>
+  <main class="store-page">
+    <section class="store-hero premium-container">
+      <div>
+        <%- siteSchema.breadcrumbHtml([{ name: "Home", href: "/" }, { name: "Split sheet generator" }]) %>
+        <div class="eyebrow"><span class="eyebrow-dot"></span> Online music split sheet maker</div>
+        <h1>Online music<br><span>split sheet generator.</span></h1>
+        <p class="hero-lede">Create a music split sheet online before the song leaves the room. Add every collaborator, lock writer, publisher, and master percentages at 100%, collect e-signatures, and export one final PDF artists, producers, songwriters, and studios can keep.</p>
+        <div class="hero-actions">
+          <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Generate your first split sheet free →</a>
+          <a class="premium-button premium-button-ghost" href="/pricing">See plans and pricing</a>
+        </div>
+        <div class="compatibility-row"><span>100% TOTALS</span><span>E-SIGNATURES</span><span>FINAL PDF</span></div>
+      </div>
+      <aside class="purchase-card">
+        <div class="purchase-label">START FREE</div>
+        <h2>Built for music splits</h2>
+        <p>An online split sheet maker that validates ownership, collects signatures, and delivers the same completed PDF to everyone.</p>
+        <div class="purchase-price"><strong>$0</strong><span> · 3 sheets/mo</span></div>
+        <a class="premium-button premium-button-primary purchase-button" href="<%= signupUrl %>">Start free on the web →</a>
+        <ul>
+          <li>Free: 3 split sheets/month on the website</li>
+          <li>Creator: 50/month · $7/mo or $70/yr</li>
+          <li>Studio: unlimited · $19/mo or $190/yr</li>
+          <li>Windows VST3 + standalone app on paid plans</li>
+        </ul>
+      </aside>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-heading">
+        <div><div class="section-kicker">Quick answer</div><h2>What an online split sheet generator does.</h2></div>
+        <p>It turns a verbal ownership deal into a signed music split sheet before release or licensing talks begin.</p>
+      </div>
+      <div class="commercial-guide">
+        <p>A music split sheet lists who owns a song and in what share. An online generator like <a class="text-link" href="/">Split Sheet Studio</a> captures the song details, collaborator names, roles, PRO and IPI information, and composition or master percentages, then checks that every rights column you use totals exactly 100 percent. You collect signatures in the room or by secure email link, and everyone receives the same final PDF. That is why artists, producers, songwriters, managers, and recording studios use it before a release leaves the session.</p>
+        <p>For the underlying rights language, read <a class="text-link" href="/blog/what-is-a-split-sheet-in-music">what a split sheet is in music</a>. If you still want paper in the room, start with the <a class="text-link" href="/free-split-sheet-template">free split sheet template</a>.</p>
+      </div>
+    </section>
+
+    <section class="premium-section requirements-section">
+      <div class="premium-container requirements-grid">
+        <div><div class="section-kicker">Why use one before release</div><h2>Lock ownership while the deal is still clear.</h2></div>
+        <ul class="premium-checks">
+          <li><i>✓</i><span>Every collaborator is named with a role and contact</span></li>
+          <li><i>✓</i><span>Writer, publisher, and master shares each total 100 percent</span></li>
+          <li><i>✓</i><span>PRO and IPI details sit with the ownership record</span></li>
+          <li><i>✓</i><span>Signatures land in the room or by secure remote link</span></li>
+          <li><i>✓</i><span>One completed PDF goes to the selected recipients</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-kicker">How it works</div>
+      <div class="section-heading">
+        <div><h2>Generate a music split sheet in four steps.</h2></div>
+        <p>The same hosted workflow runs on the website, and on Creator and Studio plans inside a Windows DAW.</p>
+      </div>
+      <div class="feature-list-grid">
+        <div><span>01</span><h3>Add the song</h3><p>Enter the title, date, session location, ISWC, ISRC, and notes, then choose whether the sheet covers composition, the master recording, or both.</p></div>
+        <div><span>02</span><h3>Add collaborators</h3><p>List each contributor's legal name, role, contact, PRO and IPI details, and writer, publisher, or master shares.</p></div>
+        <div><span>03</span><h3>Lock 100% totals</h3><p>Writer, publisher, and master percentages must each total exactly 100 percent for every rights category you include. The app will not send a sheet that misses those totals.</p></div>
+        <div><span>04</span><h3>Sign and export PDF</h3><p>Collect e-signatures in the room or by secure invite link. After the last signature, the completed PDF is delivered to the selected recipients.</p></div>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-heading">
+        <div><div class="section-kicker">Features</div><h2>What the online split sheet maker includes.</h2></div>
+        <p>Built for music ownership paperwork, not a generic document uploader.</p>
+      </div>
+      <div class="commercial-guide">
+        <ul>
+          <li><strong>Collaborator capture.</strong> Legal names, roles, contacts, and PRO and IPI fields for every writer, producer, or featured artist on the record.</li>
+          <li><strong>Master and publishing percentages.</strong> Composition shares and master recording ownership stay separate, or travel together in one combined packet, with each used column validated at 100 percent.</li>
+          <li><strong>E-signatures.</strong> Sign in the room, or email each contributor a secure link. Pending signers get reminder emails a few times until they sign.</li>
+          <li><strong>PDF export and delivery.</strong> The completed packet is issued only after every required contributor confirms and signs, and the selected recipients get the same final PDF.</li>
+          <li><strong>Revisions that preserve history.</strong> A revision creates a new request and keeps the earlier signed record instead of changing it in place.</li>
+          <li><strong>DAW workflow on paid plans.</strong> Creator and Studio include a Windows VST3 plugin and standalone Windows app that connect to the same hosted account. There is no Mac AU, Mac VST3, or Pro Tools AAX support in the current release. See the <a class="text-link" href="/vst-split-sheet-plugin">VST split sheet plugin</a> page for DAW details.</li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-heading">
+        <div><div class="section-kicker">Who it is for</div><h2>Artists, producers, songwriters, and studios.</h2></div>
+        <p>Use the generator when the song is finished enough that ownership should stop being verbal.</p>
+      </div>
+      <div class="feature-list-grid">
+        <div><span>01</span><h3>Songwriters after a co-write</h3><p>Check writer and publisher totals before anyone leaves. See <a class="text-link" href="/blog/how-to-make-a-songwriter-split-sheet">how to make a songwriter split sheet</a>.</p></div>
+        <div><span>02</span><h3>Producers locking beat deals</h3><p>Record producer shares and master ownership, then send the artist a secure link. Read <a class="text-link" href="/blog/producer-splits-explained">producer splits explained</a>.</p></div>
+        <div><span>03</span><h3>Studios closing a session</h3><p>Capture the sheet before clients walk out, then finish remote signers by link. See the <a class="text-link" href="/blog/recording-studio-session-closeout-workflow">session closeout workflow</a>.</p></div>
+        <div><span>04</span><h3>Remote collaborators</h3><p>When nobody is in the same room, secure signature links matter most. Read <a class="text-link" href="/remote-split-sheet-signing">remote split sheet signing</a>.</p></div>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container launch-card">
+      <div>
+        <div class="section-kicker">Launch pricing</div>
+        <h2>Start free. Add volume when sessions stack up.</h2>
+        <p>Free covers 3 website split sheets sent per month. Creator is $7/month or $70/year for 50 sheets. Studio is $19/month or $190/year for unlimited sheets. Both paid plans include the Windows VST3 plugin and standalone Windows app during launch.</p>
+      </div>
+      <div class="launch-price">
+        <span>Creator starts at</span>
+        <strong>$7/mo</strong>
+        <a class="premium-button premium-button-primary" href="/pricing">Compare plans →</a>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-heading">
+        <div><div class="section-kicker">Plan detail</div><h2>Free, Creator, and Studio allowances.</h2></div>
+        <p>One credit is used when you first send a split sheet, including while signatures are pending. Free and Creator allowances reset each calendar month in UTC. Invited collaborators can review and sign with a free account.</p>
+      </div>
+      <div class="blog-table-wrap table-scroll" role="region" aria-label="Split sheet generator plans" tabindex="0">
+        <table>
+          <thead>
+            <tr><th scope="col">Plan</th><th scope="col">Price</th><th scope="col">Split sheets</th><th scope="col">Included</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Free</td><td>$0 per month</td><td>3 sent per month</td><td>Website workflow, secure remote signature links, final PDF delivery and records</td></tr>
+            <tr><td>Creator</td><td>$7 per month launch price, regularly $10. Annual option $70 per year</td><td>50 sent per month</td><td>Windows VST3 plugin, standalone Windows app, approved collaborator profiles, remote signature links, final PDF delivery</td></tr>
+            <tr><td>Studio</td><td>$19 per month launch price, regularly $30. Annual option $190 per year</td><td>Unlimited</td><td>Windows VST3 plugin, standalone Windows app, approved collaborator profiles, remote signature links, final PDF delivery</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="premium-section premium-container included-section">
+      <div class="section-heading">
+        <div><div class="section-kicker">Related resources</div><h2>Template, plugin, comparison, and signing next.</h2></div>
+        <p>Keep moving with the pages that answer the next question after you generate a sheet.</p>
+      </div>
+      <div class="feature-list-grid">
+        <div><span>→</span><h3><a class="text-link" href="/free-split-sheet-template">Free split sheet template</a></h3><p>Print a blank music split sheet when the room still wants paper.</p></div>
+        <div><span>→</span><h3><a class="text-link" href="/vst-split-sheet-plugin">Split sheets inside your DAW</a></h3><p>Windows VST3 plugin overview for capturing ownership in-session.</p></div>
+        <div><span>→</span><h3><a class="text-link" href="/split-sheet-app-comparison">Split sheet app comparison</a></h3><p>Compare paper, e-sign tools, and music split sheet apps side by side.</p></div>
+        <div><span>→</span><h3><a class="text-link" href="/remote-split-sheet-signing">Remote split sheet signing</a></h3><p>Send secure signature links when collaborators are in another city.</p></div>
+      </div>
+      <p class="small">This page is educational and is not legal advice. Split Sheet Studio records the ownership you agreed to. It does not register the song with a PRO, The MLC, or the U.S. Copyright Office, and it does not estimate streaming payouts.</p>
+    </section>
+
+    <section class="premium-section premium-container faq-section" id="faq">
+      <div class="section-kicker">Split sheet generator FAQ</div>
+      <h2>Straight answers for people searching an online split sheet maker.</h2>
+      <div class="faq-grid"><%- siteSchema.faqGridHtml(siteSchema.splitSheetGeneratorFaqs) %></div>
+    </section>
+
+    <section class="final-cta premium-container">
+      <div class="brand-mark brand-mark-cta" aria-hidden="true"><%- include('partials/brand-logo', { logoWidth: 116, logoHeight: 116, logoAlt: '', logoClass: 'brand-logo-img' }) %></div>
+      <h2>Generate the split before the session ends.</h2>
+      <p>Start free on the web, check every share, collect e-signatures in the room or by secure link, and send the same final PDF to everyone.</p>
+      <div class="hero-actions centered">
+        <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Create your free account →</a>
+        <a class="premium-button premium-button-ghost" href="/pricing">Compare plans →</a>
+      </div>
+    </section>
+  </main>
+  <%- include('partials/site-footer') %>
+</div></body>
+</html>

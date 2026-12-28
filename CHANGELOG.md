@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+### Marketing / SEO
+- Added `/split-sheet-generator` landing page for online music split sheet generator intent, with sitemap, `llms.txt`, footer, and sibling cross-links
+
 ### Workflow upgrades
 - Studio QR **Scan to Sign** for pending invite sheets (web success page + VST dialog + mobile claim/join flow)
 - Auto-saved collaborator roster with `stageName`, API list/search, roster UI search/filter, and **Copy Last Session's Crew**
