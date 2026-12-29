@@ -2133,10 +2133,10 @@ void SplitSheetStudioEditor::populateDemoScreenshotState()
     processor.getApiClient().setBaseUrl("https://app.splitsheetstudio.com");
     processor.setAccessToken("demo-access-token");
     processor.setRefreshToken("demo-refresh-token");
-    processor.setUserEmail("blakmarigold@gmail.com");
-    processor.setDisplayName("Blak Marigold");
+    processor.setUserEmail("contact@blakmarigold.com");
+    processor.setDisplayName("Blak Marigold Studio");
     applyTheme(SplitSheetTheme::speakeasy, false);
-    updateStatus("Signed in as Blak Marigold", palette.success);
+    updateStatus("Signed in as Blak Marigold Studio", palette.success);
 
     songTitleEditor.setText("Midnight Rights Session", juce::dontSendNotification);
     alternateTitleEditor.setText("Midnight Rights Session (Collab Mix)", juce::dontSendNotification);
@@ -2160,32 +2160,32 @@ void SplitSheetStudioEditor::populateDemoScreenshotState()
     if (contributorRows.size() >= 2)
     {
         auto& rowOne = *contributorRows[0];
-        rowOne.legalName->setText("Blak Marigold", juce::dontSendNotification);
+        rowOne.legalName->setText("Studio Owner", juce::dontSendNotification);
         rowOne.role->setSelectedId(2, juce::dontSendNotification);
         rowOne.address->setText("Austin, TX", juce::dontSendNotification);
         rowOne.phone->setText("512-555-0142", juce::dontSendNotification);
-        rowOne.email->setText("blakmarigold@gmail.com", juce::dontSendNotification);
+        rowOne.email->setText("contact@blakmarigold.com", juce::dontSendNotification);
         rowOne.pro->setText("ASCAP", juce::dontSendNotification);
         rowOne.ipi->setText("00123456789", juce::dontSendNotification);
         rowOne.publisherName->setText("Marigold Rights Group", juce::dontSendNotification);
         rowOne.publisherIpi->setText("00987654321", juce::dontSendNotification);
         rowOne.writerShare->setText("50", juce::dontSendNotification);
         rowOne.publisherShare->setText("50", juce::dontSendNotification);
-        rowOne.typedSignatureName->setText("Blak Marigold", juce::dontSendNotification);
+        rowOne.typedSignatureName->setText("Studio Owner", juce::dontSendNotification);
 
         auto& rowTwo = *contributorRows[1];
-        rowTwo.legalName->setText("Michael Smith", juce::dontSendNotification);
+        rowTwo.legalName->setText("Collaborator", juce::dontSendNotification);
         rowTwo.role->setSelectedId(3, juce::dontSendNotification);
         rowTwo.address->setText("Atlanta, GA", juce::dontSendNotification);
         rowTwo.phone->setText("404-555-0188", juce::dontSendNotification);
-        rowTwo.email->setText("blakmarigoldbiz@gmail.com", juce::dontSendNotification);
+        rowTwo.email->setText("collaborator@example.com", juce::dontSendNotification);
         rowTwo.pro->setText("BMI", juce::dontSendNotification);
         rowTwo.ipi->setText("00111222333", juce::dontSendNotification);
-        rowTwo.publisherName->setText("Night Signal Publishing", juce::dontSendNotification);
+        rowTwo.publisherName->setText("Collaborator Publishing", juce::dontSendNotification);
         rowTwo.publisherIpi->setText("00999111222", juce::dontSendNotification);
         rowTwo.writerShare->setText("50", juce::dontSendNotification);
         rowTwo.publisherShare->setText("50", juce::dontSendNotification);
-        rowTwo.typedSignatureName->setText("Michael Smith", juce::dontSendNotification);
+        rowTwo.typedSignatureName->setText("Collaborator", juce::dontSendNotification);
     }
 
     recipientSelections.assign(contributorRows.size(), true);

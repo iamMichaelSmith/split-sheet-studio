@@ -1,7 +1,7 @@
 const SITE = "https://splitsheetstudio.com";
 const ORGANIZATION_ID = `${SITE}/#organization`;
 const SOFTWARE_ID = `${SITE}/#software`;
-const DEFAULT_EMAIL = "Contact@blakmarigold.com";
+const DEFAULT_EMAIL = "contact@blakmarigold.com";
 
 function escapeHtml(value) {
   return String(value)
@@ -34,10 +34,8 @@ function organizationNode(email = DEFAULT_EMAIL) {
     founder: { "@type": "Person", name: "Michael Smith" },
     address: {
       "@type": "PostalAddress",
-      streetAddress: "14321 James Buchanan St",
-      addressLocality: "Manor",
+      addressLocality: "Austin",
       addressRegion: "TX",
-      postalCode: "78653",
       addressCountry: "US"
     },
     contactPoint: {
@@ -216,7 +214,7 @@ const aboutFaqs = [
   },
   {
     question: "Where was it made?",
-    answer: "It was built at Blak Marigold Studio, 14321 James Buchanan St, Manor, TX 78653, a working recording studio in Manor, Texas."
+    answer: "It was built at Blak Marigold Studio, a working recording studio in the Austin, Texas area."
   },
   {
     question: "What does the free plan include?",
@@ -298,7 +296,7 @@ function contactFaqs(email = DEFAULT_EMAIL) {
     },
     {
       question: "Where can I send mail?",
-      answer: "Michael Smith, Blak Marigold Studio, 14321 James Buchanan St, Manor, TX 78653."
+      answer: "Use the support email for the fastest response. A business mailing address can be shared on request for formal correspondence."
     }
   ];
 }

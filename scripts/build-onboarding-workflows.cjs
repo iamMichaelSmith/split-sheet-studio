@@ -4,6 +4,8 @@ const { randomUUID } = require('node:crypto');
 
 const directory = path.resolve(__dirname, '../integrations/n8n');
 const beta = process.argv.includes('--beta');
+const betaBaseUrl = process.env.EMAIL_BETA_BASE_URL || 'http://EMAIL_BETA_HOST:5051';
+const betaRecipientsLabel = process.env.EMAIL_JOURNEY_BETA_RECIPIENTS || 'EMAIL_JOURNEY_BETA_RECIPIENTS';
 fs.mkdirSync(directory, { recursive: true });
 for (const journey of ['direct', 'invited']) {
   const workflow = {
@@ -14,7 +16,7 @@ for (const journey of ['direct', 'invited']) {
         position: [0, 0], parameters: { rule: { interval: [{ field: 'minutes', minutesInterval: beta ? 1 : 15 }] } } },
       { id: randomUUID(), name: 'Run due journey emails', type: 'n8n-nodes-base.httpRequest', typeVersion: 4.2,
         position: [260, 0], parameters: {
-          method: 'POST', url: `${beta ? 'http://192.168.1.70:5051' : 'https://app.splitsheetstudio.com'}/api/automations/onboarding/${journey}/run`,
+          method: 'POST', url: `${beta ? betaBaseUrl : 'https://app.splitsheetstudio.com'}/api/automations/onboarding/${journey}/run`,
           authentication: 'genericCredentialType', genericAuthType: 'httpHeaderAuth',
           sendBody: true, specifyBody: 'json', jsonBody: '{"dryRun":true,"limit":25}',
           options: { timeout: 120000 }
@@ -25,7 +27,7 @@ for (const journey of ['direct', 'invited']) {
         } },
       { id: randomUUID(), name: 'Setup and journey', type: 'n8n-nodes-base.stickyNote', typeVersion: 1,
         position: [-50, -360], parameters: { width: 760, height: 300,
-          content: beta ? `## BETA: ${journey === 'direct' ? 'Direct signup' : 'Invited contributor'}\n\nOnly blakmarigold@gmail.com receives beta mail. Separate local database; production remains unchanged.\n\nWelcome → first action → vault → plugin skins → approved collaborators → next session.\nTiming: days 0, 2, 4, 7, 10, and 14. Check every minute; the app controls due dates.\n\nStart/restart or send the next email manually at:\nhttp://192.168.1.70:5051/admin/email-journeys\n\nUses the existing AWS SES sender and an embedded screenshot header. dryRun=true previews counts; set false to run beta delivery. Keep the beta app running on this computer. Production requires its own deployment and published workflows after owner approval.` : `## ${journey === 'direct' ? 'Direct signup' : 'Invited contributor'} journey\n\nWelcome → first action → vault → plugin skins → approved collaborators → next session.\nPlanned days: 0, 2, 4, 7, 10, 14. The app checks current account activity, plan and consent before delivery.\n\n1. Deploy the app changes. Set ONBOARDING_AUTOMATION_TOKEN and EMAIL_JOURNEYS_ENABLED.\n2. In the HTTP node, select Header Auth: Authorization = Bearer <the same token>.\n3. Execute with dryRun=true; this never sends email.\n4. Change dryRun to false, test with your own opted-in account, and publish.\n\nThe app sends through its existing SES/SMTP service. This workflow receives counts only. See docs/email-automation.md for recovery and suppression behavior.`
+          content: beta ? `## BETA: ${journey === 'direct' ? 'Direct signup' : 'Invited contributor'}\n\nOnly addresses in ${betaRecipientsLabel} receive beta mail. Separate local database; production remains unchanged.\n\nWelcome → first action → vault → plugin skins → approved collaborators → next session.\nTiming: days 0, 2, 4, 7, 10, and 14. Check every minute; the app controls due dates.\n\nStart/restart or send the next email manually at:\n${betaBaseUrl}/admin/email-journeys\n\nUses the existing AWS SES sender and an embedded screenshot header. dryRun=true previews counts; set false to run beta delivery. Keep the beta app running on this computer. Production requires its own deployment and published workflows after owner approval.` : `## ${journey === 'direct' ? 'Direct signup' : 'Invited contributor'} journey\n\nWelcome → first action → vault → plugin skins → approved collaborators → next session.\nPlanned days: 0, 2, 4, 7, 10, 14. The app checks current account activity, plan and consent before delivery.\n\n1. Deploy the app changes. Set ONBOARDING_AUTOMATION_TOKEN and EMAIL_JOURNEYS_ENABLED.\n2. In the HTTP node, select Header Auth: Authorization = Bearer <the same token>.\n3. Execute with dryRun=true; this never sends email.\n4. Change dryRun to false, test with your own opted-in account, and publish.\n\nThe app sends through its existing SES/SMTP service. This workflow receives counts only. See docs/email-automation.md for recovery and suppression behavior.`
         } }
     ],
     connections: {

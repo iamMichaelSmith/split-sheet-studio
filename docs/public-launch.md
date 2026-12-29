@@ -35,7 +35,7 @@ Use the wording **Windows public beta**, not final commercial release. The insta
 
 ## Owner actions before promotion
 
-1. Confirm the SNS subscription email sent to `blakmarigold@gmail.com` so alarms can reach the operator.
+1. Confirm the SNS subscription email sent to `-AlertEmail` (studio business inbox: `contact@blakmarigold.com`) so alarms can reach the operator.
 2. Reinstall the `0.1.2` Windows beta on this computer and validate standalone plus VST3 discovery in the intended DAWs.
 3. Run the installer on one clean Windows machine or VM.
 4. Review every public legal page with qualified counsel.

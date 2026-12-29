@@ -75,10 +75,14 @@ Stripe remains an external payment processor. The app uses Stripe Checkout for C
 - `harden-public-runtime.ps1` -> enables backup, storage, log-retention, alarm, and SNS safeguards
 
 ## Email settings
-Current hosted defaults:
+Set these in the task definition or secrets before deploy. Studio business inbox is `contact@blakmarigold.com`:
 - `FROM_EMAIL=no-reply@splitsheetstudio.com`
-- `REPLY_TO_EMAIL=blakmarigold@gmail.com`
-- `NOTIFY_EMAIL=blakmarigold@gmail.com`
+- `REPLY_TO_EMAIL=contact@blakmarigold.com`
+- `NOTIFY_EMAIL=contact@blakmarigold.com`
+- `SUPPORT_EMAIL=contact@blakmarigold.com`
+
+Example: `harden-public-runtime.ps1 -AlertEmail contact@blakmarigold.com`  
+Example: `bootstrap-secrets.ps1 -OwnerEmail contact@blakmarigold.com`
 
 SES setup uses:
 - domain identity for `splitsheetstudio.com`
@@ -128,7 +132,7 @@ powershell -ExecutionPolicy Bypass -File .\deploy\aws\deploy-ecs-service.ps1 `
 
 ## Remaining owner and commercial-release work
 
-- confirm the SNS email subscription sent to `blakmarigold@gmail.com`
+- confirm the SNS email subscription for the `-AlertEmail` address passed to `harden-public-runtime.ps1`
 - preserve the configured Azure Artifact Signing process for future Windows builds (0.1.3 is signed)
 - complete clean-machine and multi-DAW Windows beta testing
 - complete one live end-to-end paid checkout and refund rehearsal

@@ -1,5 +1,7 @@
 node_modules/
 .env
+.env.*
+!.env.example
 data/
 data/submissions/
 data/pdfs/
@@ -11,4 +13,12 @@ vst/build-release-clean/
 vst/.cmake/
 vst/dist/
 tmp/
+*.tmp
+.DS_Store
+Thumbs.db
 deploy/aws/task-definition.csp-fix.json
+deploy/aws/task-definition.rendered*.json
+coverage/
+.nyc_output/
+*.tgz
+*.tar.gz

@@ -201,7 +201,7 @@ async function main() {
     if ((logo.headers.get('x-robots-tag') || '').includes('noindex')) throw new Error('logo must not be noindex');
 
     const securityTxt = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`);
-    if (!securityTxt.ok || !(await securityTxt.text()).includes('Contact: mailto:Contact@blakmarigold.com')) throw new Error('security.txt failed');
+    if (!securityTxt.ok || !(await securityTxt.text()).includes('Contact: mailto:contact@blakmarigold.com')) throw new Error('security.txt failed');
 
     const macDownload = await fetch(`http://127.0.0.1:${port}/downloads/plugin/mac/latest`, {redirect:'manual'});
     if (macDownload.status !== 302 || !macDownload.headers.get('location').startsWith('/login')) throw new Error('plugin download must require sign-in');

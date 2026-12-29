@@ -20,8 +20,19 @@ if (fs.existsSync(pidPath)) {
   try { process.kill(pid, 0); console.log('Beta server is already running.'); process.exit(0); } catch {}
 }
 const local = fs.existsSync(path.join(root, '.env')) ? dotenv.parse(fs.readFileSync(path.join(root, '.env'))) : {};
-const betaUrl = process.env.EMAIL_BETA_BASE_URL || 'http://192.168.1.70:5051';
-const token = fs.readFileSync(path.join(root, '.local/onboarding-automation-token.txt'), 'utf8').trim();
+const betaUrl = process.env.EMAIL_BETA_BASE_URL || local.EMAIL_BETA_BASE_URL || 'http://127.0.0.1:5051';
+const replyTo = process.env.REPLY_TO_EMAIL || local.REPLY_TO_EMAIL || 'contact@blakmarigold.com';
+const betaRecipients = process.env.EMAIL_JOURNEY_BETA_RECIPIENTS || local.EMAIL_JOURNEY_BETA_RECIPIENTS || '';
+if (!betaRecipients.trim()) {
+  console.error('Set EMAIL_JOURNEY_BETA_RECIPIENTS (comma-separated allowlist) before starting the email beta.');
+  process.exit(1);
+}
+const tokenPath = path.join(root, '.local/onboarding-automation-token.txt');
+if (!fs.existsSync(tokenPath)) {
+  console.error('Missing .local/onboarding-automation-token.txt (create a random 32+ character token).');
+  process.exit(1);
+}
+const token = fs.readFileSync(tokenPath, 'utf8').trim();
 const environment = {
   ...process.env, ...local,
   NODE_ENV: 'development', HOST: '0.0.0.0', PORT: String(new URL(betaUrl).port || 5051),
@@ -33,10 +44,12 @@ const environment = {
   REQUIRE_EMAIL_VERIFICATION: 'true', ALLOW_PUBLIC_REGISTRATION: 'true', AUTH_DEBUG_TOKENS: 'false',
   STRIPE_SECRET_KEY: 'disabled', STRIPE_WEBHOOK_SECRET: 'disabled',
   GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', AUTO_SIGNER_REMINDERS: 'false', GA_MEASUREMENT_ID: '',
-  SES_REGION: 'us-east-1', FROM_EMAIL: 'no-reply@splitsheetstudio.com', REPLY_TO_EMAIL: 'blakmarigold@gmail.com',
+  SES_REGION: process.env.SES_REGION || local.SES_REGION || 'us-east-1',
+  FROM_EMAIL: process.env.FROM_EMAIL || local.FROM_EMAIL || 'no-reply@splitsheetstudio.com',
+  REPLY_TO_EMAIL: replyTo,
   SMTP_USER: '', SMTP_PASS: '', CONTACT_EXPORT_TOKEN: '',
   EMAIL_JOURNEYS_ENABLED: 'true', EMAIL_JOURNEYS_MODE: 'beta', EMAIL_JOURNEY_DAY_MINUTES: '1440',
-  EMAIL_JOURNEY_BETA_RECIPIENTS: 'blakmarigold@gmail.com', ONBOARDING_AUTOMATION_TOKEN: token
+  EMAIL_JOURNEY_BETA_RECIPIENTS: betaRecipients, ONBOARDING_AUTOMATION_TOKEN: token
 };
 const output = fs.openSync(path.join(directory, 'server.log'), 'a');
 const child = spawn(process.execPath, ['--use-system-ca', path.join(root, 'server.js')], {
@@ -46,4 +59,4 @@ fs.writeFileSync(pidPath, String(child.pid));
 child.unref();
 fs.closeSync(output);
 console.log(`Isolated email beta starting at ${betaUrl}/admin/email-journeys`);
-console.log('Only blakmarigold@gmail.com can receive email from this environment.');
+console.log(`Only allowlisted EMAIL_JOURNEY_BETA_RECIPIENTS can receive email from this environment.`);
