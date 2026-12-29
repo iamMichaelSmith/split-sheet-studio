@@ -2,7 +2,8 @@ param(
   [string]$Region = "us-east-1",
   [string]$AppName = "splitsheetstudio",
   [string]$EnvironmentName = "staging",
-  [string]$OwnerEmail = "blakmarigold@gmail.com",
+  [Parameter(Mandatory = $true)]
+  [string]$OwnerEmail,
   [string]$OwnerDisplayName = "Blak Marigold Studio",
   [string]$AdminUser = "admin"
 )

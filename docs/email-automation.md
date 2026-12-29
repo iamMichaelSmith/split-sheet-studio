@@ -43,9 +43,9 @@ The application database remains the consent source of truth. Contributor addres
 
 Production is on ECS revision 85. The owner approved production onboarding on October 14 after beta testing. EMAIL_JOURNEYS_ENABLED=true and EMAIL_JOURNEYS_MODE=production enable the real-day schedule. The business mailing footer is configured in ECS; the automation token is supplied by AWS Secrets Manager.
 
-The separate beta runs on this computer at `http://192.168.1.70:5051/admin/email-journeys` with its own SQLite database and generated beta admin credentials under `.local/email-beta`. Start it with `node scripts/start-email-beta.cjs`. This computer must be awake and reachable from the n8n server at `192.168.1.120:5678` for scheduled beta emails.
+The separate beta runs on a LAN host at `http://EMAIL_BETA_HOST:5051/admin/email-journeys` (set `EMAIL_BETA_BASE_URL`, for example `http://192.168.x.x:5051`) with its own SQLite database and generated beta admin credentials under `.local/email-beta`. Start it with `node scripts/start-email-beta.cjs`. That host must be awake and reachable from the n8n server (`N8N_BASE_URL`, for example `http://192.168.x.x:5678`) for scheduled beta emails.
 
-- The allowlisted test address is `blakmarigold@gmail.com`.
+- The allowlisted test address is whatever you set in `EMAIL_JOURNEY_BETA_RECIPIENTS` (comma-separated).
 - The beta's entire email delivery function rejects any recipient outside the allowlist, including transactional sends.
 - `EMAIL_JOURNEYS_MODE=beta` enables this restriction; beta cannot start with delivery enabled and an empty allowlist.
 - As of October 14, beta uses `EMAIL_JOURNEY_DAY_MINUTES=1440`: welcome immediately, then days 2, 4, 7, 10, and 14. The completed accelerated test enrollments are retained without restarting or resending. Manual previews remain available for review. Production always uses real days.
@@ -57,10 +57,10 @@ The separate beta runs on this computer at `http://192.168.1.70:5051/admin/email
 
 Generate the separate beta workflow files with `node scripts/build-onboarding-workflows.cjs --beta`. Their HTTP URLs point at the local beta, and their schedule checks every minute. The credential's allowed domains must match the beta host when used for beta. Production was approved by the owner on October 14; keep future template imports unpublished until their connection is verified.
 
-Installed beta workflows (published for mailbox-only testing):
+Installed beta workflows (published for mailbox-only testing; open them from your n8n UI):
 
-- Direct: `http://192.168.1.120:5678/workflow/DbQ1YdZIJdhCQIdX`
-- Invited: `http://192.168.1.120:5678/workflow/nXtIHWWl72VIYmgB`
+- Direct: `{N8N_BASE_URL}/workflow/DbQ1YdZIJdhCQIdX`
+- Invited: `{N8N_BASE_URL}/workflow/nXtIHWWl72VIYmgB`
 
 Production workflows are `RQ1Stni5Vg6tEDtf` (direct) and `V7uedCtC8gMzmg5d` (invited). They call the production endpoints every 15 minutes with dryRun=false after a successful dry run. The existing n8n credential is restricted to the approved beta host and app.splitsheetstudio.com. The previous attempted release image/task revision 83 predates the beta safeguards and must not be used for the eventual production release; build a fresh reviewed image after beta approval.
 
@@ -86,7 +86,7 @@ Beta links intentionally point to the isolated local app. Test them on the same 
 1. Deploy the app with these changes to the intended environment.
 2. Set `ONBOARDING_AUTOMATION_TOKEN` to a separate random secret of at least 32 characters. Do not reuse the session, contact export, or API signing secret. Store it in the hosting secret manager.
 3. Set `EMAIL_JOURNEY_POSTAL_ADDRESS` to the business mailing address for the footer. The sender and reply-to continue using the app's existing settings.
-4. Import each workflow JSON into n8n. The server currently supplied by the owner is `http://192.168.1.120:5678`.
+4. Import each workflow JSON into n8n. Point the client at your n8n host (`N8N_BASE_URL`).
 5. In each HTTP node select a **Header Auth** credential with name `Authorization` and value `Bearer <ONBOARDING_AUTOMATION_TOKEN>`. Select the same credential in both workflows. Set each node's URL to the intended app environment; the files default to `https://app.splitsheetstudio.com`.
 6. Run manually with `dryRun: true`. Confirm the counts without sending anything. A newly verified account that opted in should show as eligible in exactly one path.
 7. After beta approval, set `EMAIL_JOURNEYS_MODE=production` and `EMAIL_JOURNEYS_ENABLED=true` in the production app, then set `dryRun: false` in the production HTTP nodes. Publish only after the owner approves release. Never publish a beta URL as the production workflow.

@@ -83,7 +83,7 @@
         },
         {
           "name": "SUPPORT_EMAIL",
-          "value": "Contact@blakmarigold.com"
+          "value": "contact@blakmarigold.com"
         },
         {
           "name": "EMAIL_JOURNEYS_MODE",
@@ -119,7 +119,7 @@
         },
         {
           "name": "REPLY_TO_EMAIL",
-          "value": "blakmarigold@gmail.com"
+          "value": "contact@blakmarigold.com"
         },
         {
           "name": "CSRF_PROTECTION_ENABLED",
@@ -191,7 +191,7 @@
         },
         {
           "name": "NOTIFY_EMAIL",
-          "value": "blakmarigold@gmail.com"
+          "value": "contact@blakmarigold.com"
         },
         {
           "name": "GA_MEASUREMENT_ID",

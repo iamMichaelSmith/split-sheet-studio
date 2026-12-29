@@ -1,7 +1,8 @@
 param(
   [string]$Region = "us-east-1",
   [string]$EnvironmentName = "staging",
-  [string]$AlertEmail = "blakmarigold@gmail.com",
+  [Parameter(Mandatory = $true)]
+  [string]$AlertEmail,
   [int]$BackupRetentionDays = 7,
   [int]$LogRetentionDays = 90
 )

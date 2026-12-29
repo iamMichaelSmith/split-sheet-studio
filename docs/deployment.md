@@ -21,7 +21,7 @@ The project now has both:
 
 ### Local startup
 ```powershell
-cd C:\Users\BlakM\OneDrive\Documents\Split Sheet App\repo
+cd path\to\studio-split-sign
 npm install
 npm run dev
 ```
@@ -79,10 +79,10 @@ npm run dev
 
 ### Current email plan
 - branded sender domain: `splitsheetstudio.com`
-- app sender: `no-reply@splitsheetstudio.com`
-- reply-to inbox: `blakmarigold@gmail.com`
-- notify inbox: `blakmarigold@gmail.com`
-- support inbox: `SUPPORT_EMAIL` or fallback to notify/reply-to
+- app sender: `FROM_EMAIL` (typically `no-reply@splitsheetstudio.com`)
+- reply-to inbox: `REPLY_TO_EMAIL` (business inbox: `contact@blakmarigold.com`)
+- notify inbox: `NOTIFY_EMAIL` (business inbox: `contact@blakmarigold.com`)
+- support inbox: `SUPPORT_EMAIL` (business inbox: `contact@blakmarigold.com`; code default when unset)
 
 ### SES DNS work
 The hosted zone now includes:
@@ -117,9 +117,9 @@ TRUST_PROXY=true
 ALLOW_PUBLIC_REGISTRATION=true
 
 FROM_EMAIL=no-reply@splitsheetstudio.com
-REPLY_TO_EMAIL=blakmarigold@gmail.com
-NOTIFY_EMAIL=blakmarigold@gmail.com
-SUPPORT_EMAIL=blakmarigold@gmail.com
+REPLY_TO_EMAIL=contact@blakmarigold.com
+NOTIFY_EMAIL=contact@blakmarigold.com
+SUPPORT_EMAIL=contact@blakmarigold.com
 GA_MEASUREMENT_ID=G-CZ4VX4CDFS
 
 STRIPE_SECRET_KEY=sk_live_or_test_...

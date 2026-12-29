@@ -3,8 +3,8 @@
   "active": false,
   "nodes": [
     {
-      "id": "0e23395a-1898-46bb-99f4-e600d09caa8a",
-      "name": "Every 15 minutes",
+      "id": "d7a26258-f789-4d20-9afc-d7322e0d3fea",
+      "name": "Journey schedule",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
@@ -23,7 +23,7 @@
       }
     },
     {
-      "id": "daea2205-139f-41bb-99bf-681d36577906",
+      "id": "6663f188-1dc0-4107-8ddc-952f1bcb5ef1",
       "name": "Run due journey emails",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
@@ -45,7 +45,7 @@
       }
     },
     {
-      "id": "6857b45a-9864-4484-98b1-1f2fc12deac5",
+      "id": "eb7f45f7-b6b0-474b-afb9-1715beb659bf",
       "name": "Check delivery results",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -58,7 +58,7 @@
       }
     },
     {
-      "id": "a8aa908e-eecc-4ae5-9551-f80adf2686ba",
+      "id": "0fdcd3a8-72bc-4f77-9b9c-b4794b1096e1",
       "name": "Setup and journey",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
@@ -74,7 +74,7 @@
     }
   ],
   "connections": {
-    "Every 15 minutes": {
+    "Journey schedule": {
       "main": [
         [
           {

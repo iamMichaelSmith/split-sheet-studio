@@ -60,9 +60,10 @@ function assertOrganization(nodes) {
   assert.equal(org.logo.url, "https://splitsheetstudio.com/split-sheet-studio-logo.png");
   assert.equal(org.legalName, "Blak Marigold Studio");
   assert.deepEqual(org.sameAs, ["https://www.blakmarigold.com/"]);
-  assert.equal(org.email, "Contact@blakmarigold.com");
-  assert.equal(org.address.streetAddress, "14321 James Buchanan St");
-  assert.equal(org.address.addressLocality, "Manor");
+  assert.equal(org.email, "contact@blakmarigold.com");
+  assert.equal(org.address.streetAddress, undefined);
+  assert.equal(org.address.addressLocality, "Austin");
+  assert.equal(org.address.addressRegion, "TX");
   assert.equal(org.telephone, undefined);
 }
 

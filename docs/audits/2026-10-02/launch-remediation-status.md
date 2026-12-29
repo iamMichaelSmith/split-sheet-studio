@@ -45,7 +45,7 @@ Date: 2026-10-02
   - Studio annual: `$190/yr`
 - Stripe webhook is pointed at `https://app.splitsheetstudio.com/api/stripe/webhook`.
 - Billing-failure metric filter and CloudWatch alarm are configured.
-- Alert email subscription for `Contact@blakmarigold.com` is confirmed.
+- Alert email subscription for `contact@blakmarigold.com` is confirmed.
 
 ## Backup and restore
 

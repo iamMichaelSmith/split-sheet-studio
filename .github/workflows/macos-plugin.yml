@@ -2,6 +2,8 @@ name: macos-plugin
 
 on:
   push:
+    branches:
+      - main
     paths:
       - "vst/**"
       - ".github/workflows/macos-plugin.yml"
