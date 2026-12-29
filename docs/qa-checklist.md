@@ -53,7 +53,7 @@ Latest automated evidence: [September 2 release-validation report](./release-val
 - [ ] confirm VST3 binary exists at `C:\Program Files\Common Files\VST3\Split Sheet Studio.vst3\Contents\x86_64-win\Split Sheet Studio.vst3`
 - [ ] open the selected 64-bit Windows VST3 host and rescan plugins
 - [ ] load `Split Sheet Studio` on an audio track or instrument track
-- [ ] confirm the marigold logo appears instead of the old `SS` mark
+- [ ] confirm the gold pen nib and waveform logo appears instead of the old marigold mark
 - [ ] confirm the standalone app does not need to be open
 - [ ] sign in from the plugin using the hosted account
 - [ ] create a two-contributor split with writer/publisher totals exactly 100%

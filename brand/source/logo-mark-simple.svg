@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="gold" gradientUnits="userSpaceOnUse" x1="0" y1="4" x2="0" y2="60">
+      <stop offset="0" stop-color="#fbe08a"/><stop offset="0.55" stop-color="#f2c45c"/><stop offset="1" stop-color="#dc9f3c"/>
+    </linearGradient>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="64" height="64" fill="#fff"/><circle cx="32" cy="22.5" r="3.4" fill="#000"/>
+    </mask>
+  </defs>
+  
+  <g transform="translate(32 32) scale(1) translate(-32 -31)" fill="url(#gold)">
+    <g mask="url(#cut)"><path d="M30.30 4 C28.10 11 24.00 17.5 19.00 22.5 C23.50 27 26.80 31.5 27.40 39 L27.40 58 L30.30 58 Z"/><path d="M33.70 4 C35.90 11 40.00 17.5 45.00 22.5 C40.50 27 37.20 31.5 36.60 39 L36.60 58 L33.70 58 Z"/></g>
+    <g>
+      <rect x="19.20" y="39.50" width="4.4" height="19" rx="2.20"/>
+      <rect x="40.40" y="39.50" width="4.4" height="19" rx="2.20"/>
+      <rect x="11.60" y="42.75" width="4.4" height="12.5" rx="2.20"/>
+      <rect x="48.00" y="42.75" width="4.4" height="12.5" rx="2.20"/>
+      <rect x="4.00" y="45.75" width="4.4" height="6.5" rx="2.20"/>
+      <rect x="55.60" y="45.75" width="4.4" height="6.5" rx="2.20"/>
+    </g>
+  </g>
+</svg>

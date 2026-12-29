@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Create account | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap auth-wrap">
     <div class="auth-card card">
+      <%- include('partials/app-logo') %>
       <h1>Create your free account</h1>
       <% if (signupNext.startsWith('/split-sheet/sign/')) { %>
         <p>Create a free account using your invitation email, or sign in below. After verifying your email and signing in, you will return to your split sheet to add your details and sign.</p>

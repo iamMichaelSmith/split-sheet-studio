@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Scan to sign | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap signer-wrap">
     <div class="signer-hero">
+      <%- include('partials/app-logo') %>
       <span class="landing-kicker">Studio QR sign</span>
       <h1>Pick your spot and sign</h1>
       <p>Scan-to-sign for <b><%= doc.payload.songTitle %></b>. Choose your pending contributor slot or join the session.</p>

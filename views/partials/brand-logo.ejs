@@ -4,9 +4,14 @@
   const brandLogoClass = (typeof logoClass === 'undefined' || !logoClass) ? 'brand-logo-img' : logoClass;
   const brandLogoLoading = (typeof logoLoading === 'undefined' || !logoLoading) ? 'eager' : logoLoading;
   const brandLogoAlt = typeof logoAlt === 'string' ? logoAlt : '';
+  // Small badges use the simplified mark. The version query bypasses the immutable image cache.
+  const brandLogoSmall = typeof logoSmall !== 'undefined' && logoSmall;
+  const brandLogoBase = brandLogoSmall ? '/split-sheet-studio-logo-small' : '/split-sheet-studio-logo';
+  const brandLogoVersion = brandLogoSmall ? '' : '?v=2';
+  const brandLogoSrcset = (ext) => `${brandLogoBase}.${ext}${brandLogoVersion} 1x, ${brandLogoBase}@2x.${ext}${brandLogoVersion} 2x`;
 %>
-<picture>
-  <source type="image/avif" srcset="/split-sheet-studio-logo.avif 1x, /split-sheet-studio-logo@2x.avif 2x">
-  <source type="image/webp" srcset="/split-sheet-studio-logo.webp 1x, /split-sheet-studio-logo@2x.webp 2x">
-  <img class="<%= brandLogoClass %>" src="/split-sheet-studio-logo.png" width="<%= brandLogoWidth %>" height="<%= brandLogoHeight %>" alt="<%= brandLogoAlt %>" decoding="async"<% if (brandLogoLoading === 'lazy') { %> loading="lazy"<% } else if (brandLogoLoading === 'eager') { %> fetchpriority="high"<% } %>>
+<picture class="brand-logo">
+  <source type="image/avif" srcset="<%= brandLogoSrcset('avif') %>">
+  <source type="image/webp" srcset="<%= brandLogoSrcset('webp') %>">
+  <img class="<%= brandLogoClass %>" src="<%= brandLogoBase %>-transparent.png" width="<%= brandLogoWidth %>" height="<%= brandLogoHeight %>" alt="<%= brandLogoAlt %>" decoding="async"<% if (brandLogoLoading === 'lazy') { %> loading="lazy"<% } else if (brandLogoLoading === 'eager') { %> fetchpriority="high"<% } %>>
 </picture>

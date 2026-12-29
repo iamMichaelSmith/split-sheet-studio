@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap">
+    <%- include('partials/app-logo', { appLogoAlt: '' }) %>
     <h1>Split Sheet Studio</h1>
     <p class="small">Hosted split-sheet workflow for session capture, signatures, delivery, and plugin-connected studio use.</p>
     <div class="home-actions">

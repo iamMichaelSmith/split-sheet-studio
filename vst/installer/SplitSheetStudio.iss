@@ -27,6 +27,7 @@ AppContact=blakmarigold@gmail.com
 DefaultDirName={autopf64}\Blak Marigold Studio\Split Sheet Studio
 DefaultGroupName={#MyAppName}
 UninstallDisplayIcon={app}\Split Sheet Studio.exe
+SetupIconFile={#SourcePath}\splitsheet-setup.ico
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2

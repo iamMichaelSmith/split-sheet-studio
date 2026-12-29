@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Checkout Canceled | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap auth-wrap">
     <div class="card">
+      <%- include('partials/app-logo') %>
       <h1>Checkout canceled</h1>
       <p>No charge was completed. You can restart the purchase when ready.</p>
       <p><a href="<%= pricingUrl %>">Back to pricing</a></p>

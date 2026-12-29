@@ -295,18 +295,23 @@ namespace
     void drawBrandMark(juce::Graphics& graphics, juce::Rectangle<float> area,
                        const SplitSheetThemePalette& palette)
     {
-        juce::ColourGradient markGradient(juce::Colour::fromRGB(72, 63, 54), area.getX(), area.getY(),
-                                          juce::Colour::fromRGB(18, 15, 14), area.getRight(), area.getBottom(), false);
+        juce::ColourGradient markGradient(juce::Colour::fromRGB(30, 24, 18), area.getX(), area.getY(),
+                                          juce::Colour::fromRGB(10, 8, 6), area.getRight(), area.getBottom(), false);
         graphics.setGradientFill(markGradient);
         graphics.fillEllipse(area);
         graphics.setColour(palette.accent.withAlpha(0.7f));
         graphics.drawEllipse(area.reduced(0.75f), 1.2f);
 
-        const auto logo = juce::ImageCache::getFromMemory(BinaryData::marigoldlogo_png,
-                                                          BinaryData::marigoldlogo_pngSize);
+        // Small badges use the simplified, bolder mark so it stays legible.
+        const auto logo = area.getWidth() <= 48.0f
+            ? juce::ImageCache::getFromMemory(BinaryData::splitsheetlogosmall_png, BinaryData::splitsheetlogosmall_pngSize)
+            : juce::ImageCache::getFromMemory(BinaryData::splitsheetlogo_png, BinaryData::splitsheetlogo_pngSize);
         if (logo.isValid())
         {
-            auto logoArea = area.reduced(area.getWidth() * 0.12f);
+            // Both assets already include the padding needed to fit inside the circle.
+            auto logoArea = area.reduced(1.0f);
+            graphics.setOpacity(1.0f);
+            graphics.setImageResamplingQuality(juce::Graphics::highResamplingQuality);
             graphics.drawImageWithin(logo,
                                      static_cast<int>(logoArea.getX()),
                                      static_cast<int>(logoArea.getY()),
@@ -319,7 +324,7 @@ namespace
 
         graphics.setColour(palette.accent);
         graphics.setFont(juce::FontOptions(10.5f, juce::Font::bold));
-        graphics.drawFittedText("BM", area.toNearestInt(), juce::Justification::centred, 1);
+        graphics.drawFittedText("SS", area.toNearestInt(), juce::Justification::centred, 1);
     }
 }
 
