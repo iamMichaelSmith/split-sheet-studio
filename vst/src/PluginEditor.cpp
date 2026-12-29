@@ -302,8 +302,8 @@ namespace
         graphics.setColour(palette.accent.withAlpha(0.7f));
         graphics.drawEllipse(area.reduced(0.75f), 1.2f);
 
-        const auto logo = juce::ImageCache::getFromMemory(BinaryData::marigoldlogo_png,
-                                                          BinaryData::marigoldlogo_pngSize);
+        const auto logo = juce::ImageCache::getFromMemory(BinaryData::splitsheetlogo_png,
+                                                          BinaryData::splitsheetlogo_pngSize);
         if (logo.isValid())
         {
             auto logoArea = area.reduced(area.getWidth() * 0.12f);

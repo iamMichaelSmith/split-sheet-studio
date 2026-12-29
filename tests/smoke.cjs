@@ -200,6 +200,15 @@ async function main() {
     if ((logo.headers.get('cache-control') || '').includes('no-store')) throw new Error('logo must not inherit private no-store headers');
     if ((logo.headers.get('x-robots-tag') || '').includes('noindex')) throw new Error('logo must not be noindex');
 
+    const ogImage = await fetch(`http://127.0.0.1:${port}/og-image.png`);
+    if (!ogImage.ok) throw new Error('og-image asset failed');
+    const favicon = await fetch(`http://127.0.0.1:${port}/favicon.ico`);
+    if (!favicon.ok) throw new Error('favicon.ico asset failed');
+    const appleTouch = await fetch(`http://127.0.0.1:${port}/apple-touch-icon.png`);
+    if (!appleTouch.ok) throw new Error('apple-touch-icon asset failed');
+    const webManifest = await fetch(`http://127.0.0.1:${port}/site.webmanifest`);
+    if (!webManifest.ok) throw new Error('site.webmanifest failed');
+
     const securityTxt = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`);
     if (!securityTxt.ok || !(await securityTxt.text()).includes('Contact: mailto:Contact@blakmarigold.com')) throw new Error('security.txt failed');
 

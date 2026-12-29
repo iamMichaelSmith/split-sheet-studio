@@ -1895,7 +1895,7 @@ function publicNavModel() {
 }
 
 function socialImageUrl() {
-  return marketingSiteUrl("/vst-contributors.png");
+  return marketingSiteUrl("/og-image.png");
 }
 
 function paidPlanOptions() {

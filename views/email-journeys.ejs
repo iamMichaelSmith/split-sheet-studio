@@ -1,5 +1,10 @@
 <!doctype html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Email journey beta | Split Sheet Studio</title><link rel="stylesheet" href="/style.css"></head>
+<html><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Email journey beta | Split Sheet Studio</title>
+<%- include('partials/site-icons') %>
+  <link rel="stylesheet" href="/style.css"></head>
 <body><main class="wrap"><h1>Email journey beta</h1>
 <div class="card"><p><strong>Environment: <%= mode %></strong> · Delivery <%= enabled ? 'enabled' : 'disabled' %></p>
 <% if (mode === 'beta') { %><p>Beta delivery is restricted to <strong><%= recipients.join(', ') %></strong>. One campaign day takes <%= dayMinutes %> minute(s). Production accounts and paperwork are separate.</p><% } %>
