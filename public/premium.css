@@ -342,6 +342,9 @@ body.premium-site {
 .footer-grid a:not(.site-brand) { color: var(--bm-taupe); font-size: 12px; text-decoration: none; }
 .footer-grid a:hover { color: var(--bm-marigold); }
 .footer-grid p { max-width: 270px; color: var(--bm-taupe); font-size: 12px; }
+.footer-social { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
+.footer-social a { color: var(--bm-sand); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-decoration: none; }
+.footer-social a:hover { color: var(--bm-marigold); }
 .footer-bottom { display: flex; justify-content: space-between; gap: 20px; padding-block: 20px 30px; border-top: 1px solid var(--bm-line); color: #796d62; font-size: 10px; }
 
 /* Commercial SEO guide body inside store pages */

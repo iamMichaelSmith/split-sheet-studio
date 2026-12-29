@@ -47,6 +47,8 @@ test('upgrade email states Free 3, Creator 50, and unlimited Studio', () => {
   assert.match(email.text, /Creator: 50 sheets per month/);
   assert.match(email.text, /Studio: Unlimited sheets per month/);
   assert.doesNotMatch(email.text, /25 sheets|150 sheets|null sheets/);
+  assert.match(email.html, /https:\/\/www\.instagram\.com\/splitsheetstudio\//);
+  assert.match(email.text, /https:\/\/www\.instagram\.com\/splitsheetstudio\//);
 });
 
 test('journeys gate verified consent, survive restart, deduplicate enrollment and schedule all six steps', async t => {

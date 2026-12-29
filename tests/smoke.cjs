@@ -194,6 +194,18 @@ async function main() {
     const contactHtml = await contact.text();
     if (!contact.ok || !contactHtml.includes('mailto:')) throw new Error('contact page failed');
     if (contactHtml.includes('512-593-1267') || contactHtml.includes('5125931267')) throw new Error('contact page must not publish the studio phone number');
+    if (!contactHtml.includes('https://www.instagram.com/splitsheetstudio/')) throw new Error('contact page must link to @splitsheetstudio');
+
+    const marketingHome = await fetch(`http://127.0.0.1:${port}/`, {
+      headers: { 'x-forwarded-host': 'splitsheetstudio.test' }
+    });
+    const marketingHomeHtml = await marketingHome.text();
+    if (!marketingHome.ok || !marketingHomeHtml.includes('https://www.instagram.com/splitsheetstudio/')) {
+      throw new Error('marketing footer must link to @splitsheetstudio Instagram');
+    }
+    if (!marketingHomeHtml.includes('https://www.blakmarigold.com')) {
+      throw new Error('footer must keep the Blak Marigold Studio website link');
+    }
 
     const logo = await fetch(`http://127.0.0.1:${port}/split-sheet-studio-logo.png`);
     if (!logo.ok) throw new Error('logo asset failed');

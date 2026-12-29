@@ -46,7 +46,10 @@ function organizationNode(email = DEFAULT_EMAIL) {
       email,
       availableLanguage: "English"
     },
-    sameAs: ["https://www.blakmarigold.com/"]
+    sameAs: [
+      "https://www.blakmarigold.com/",
+      "https://www.instagram.com/splitsheetstudio/"
+    ]
   };
 }
 
