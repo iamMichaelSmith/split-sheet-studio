@@ -1082,6 +1082,7 @@ body.premium-site::before {
 .section-heading > p { margin: 0; }
 .rights-grid, .plugin-showcase, .remote-grid, .requirements-grid, .newsletter-grid { gap: 72px; }
 .text-link { font-size: 15px; }
+:is(p, li) > .text-link { display: inline; margin-top: 0; font-size: inherit; }
 .text-link:hover { text-decoration: underline; text-underline-offset: 4px; }
 .compatibility-row { margin: 24px 0 0; }
 .compatibility-row span { padding: 6px 12px; border-color: rgba(243, 189, 130, .3); color: var(--bm-sand); font-size: 12px; font-weight: 700; letter-spacing: .06em; }
@@ -1279,6 +1280,7 @@ html:has(.vst-lightbox[open]) { overflow: hidden; }
 
 /* Blog */
 .journal-hero { padding: 64px 0 56px; }
+.legal-hero + .faq-section { margin-top: 56px; }
 .journal-card, .journal-card.journal-featured { min-height: 0; }
 .journal-index { margin-bottom: 18px; color: var(--bm-taupe); font-size: 13px; font-weight: 700; letter-spacing: .1em; }
 .journal-card h2 { font-size: clamp(24px, 2.4vw, 30px); line-height: 1.18; letter-spacing: -.03em; }
