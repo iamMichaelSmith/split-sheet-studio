@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Sign in | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -17,24 +17,24 @@
       <% if (error) { %>
         <div class="card legal-note"><%= error %></div>
       <% } %>
-      <% if (typeof oauthProviders !== "undefined" && oauthProviders.length) { %>
-        <div class="oauth-stack">
-          <% oauthProviders.forEach((provider) => { %>
-            <% if (provider.enabled) { %>
-              <a class="oauth-button" href="/auth/<%= provider.key %>?next=<%= encodeURIComponent(next) %>">Continue with <%= provider.label %></a>
-            <% } %>
-          <% }) %>
-        </div>
-        <div class="auth-divider"><span>or</span></div>
-      <% } %>
-      <form method="post" action="/login">
+      <form method="post" action="/login" class="auth-primary-form">
         <input type="hidden" name="next" value="<%= next %>">
         <label for="email">Email</label>
         <input id="email" autocomplete="email" type="email" name="email" value="<%= values.email %>" required>
         <label for="password">Password</label>
         <input id="password" autocomplete="current-password" type="password" name="password" required>
-        <button type="submit">Sign in</button>
+        <button type="submit" class="auth-primary-button">Sign in</button>
       </form>
+      <% if (typeof oauthProviders !== "undefined" && oauthProviders.length) { %>
+        <div class="auth-divider"><span>or continue with</span></div>
+        <div class="oauth-stack">
+          <% oauthProviders.forEach((provider) => { %>
+            <% if (provider.enabled) { %>
+              <a class="oauth-button oauth-button-secondary" href="/auth/<%= provider.key %>?next=<%= encodeURIComponent(next) %>">Continue with <%= provider.label %></a>
+            <% } %>
+          <% }) %>
+        </div>
+      <% } %>
       <p class="small auth-links">
         <a href="<%= signupUrl %>?next=<%= encodeURIComponent(next) %>">Create account with email</a>
         <a href="<%= forgotPasswordUrl %>">Forgot password</a>

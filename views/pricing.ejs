@@ -7,7 +7,7 @@
   <link rel="canonical" href="https://splitsheetstudio.com/pricing"><meta name="theme-color" content="#171311">
   <meta property="og:type" content="website"><meta property="og:title" content="Split Sheet Studio Pricing | Free, Creator, and Studio Plans"><meta property="og:description" content="Compare free, Creator, and Studio launch plans for music split sheets, sync licensing prep, remote signatures, final PDFs, and the Windows VST3 plugin."><meta property="og:url" content="https://splitsheetstudio.com/pricing"><meta property="og:image" content="<%= socialImageUrl %>"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Split Sheet Studio Pricing"><meta name="twitter:description" content="Start free, then upgrade to Creator or Studio when your music split sheet volume grows."><meta name="twitter:image" content="<%= socialImageUrl %>">
-  <link rel="stylesheet" href="/style.css?v=2"><link rel="stylesheet" href="/premium.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3"><link rel="stylesheet" href="/premium.css?v=3">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.pricingGraph(supportEmail)) %></script>
   <%- include('partials/site-icons') %>
 </head>
@@ -19,8 +19,16 @@
       <aside class="purchase-card">
         <div class="purchase-label">START ON THE SITE</div><h2>Free web plan</h2><p>Create an account and finish your first split sheets before choosing a paid package.</p><div class="purchase-price"><strong>$0</strong><span>/mo</span></div>
         <a class="premium-button premium-button-primary purchase-button" href="<%= signupUrl %>">Create free account →</a>
-        <ul><li>3 split sheets sent/month</li><li>Website workflow only</li><li>Secure remote signature links</li><li>Final PDF delivery included</li></ul>
+        <ul><li>3 split sheets sent/month</li><li>Website workflow only</li><li>Secure remote signature links</li><li>Final PDF delivery included</li><li>Free tier, no card needed</li></ul>
       </aside>
+    </section>
+    <section class="premium-container pricing-trust" aria-label="Trust signals">
+      <ul class="trust-signal-row">
+        <li>Built in a working studio in Manor, Texas</li>
+        <li>Free tier, no card needed</li>
+        <li>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a></li>
+        <li><a href="https://www.instagram.com/splitsheetstudio/" target="_blank" rel="noopener noreferrer">@splitsheetstudio</a> on Instagram</li>
+      </ul>
     </section>
     <% if (typeof error === 'string' && error) { %><div class="premium-container"><div class="premium-alert"><%= error %></div></div><% } %>
     <section class="premium-section premium-container included-section">
