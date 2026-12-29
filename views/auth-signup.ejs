@@ -1,5 +1,5 @@
 ﻿<!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,22 +17,24 @@
         <p>Create a free account using your invitation email, or sign in below. After verifying your email and signing in, you will return to your split sheet to add your details and sign.</p>
         <p class="small">No payment required. Your signed split sheet will be saved in your vault and will update when everyone has signed.</p>
       <% } %>
-      <p class="small">Use one account across the hosted app and plugin. Verification and password recovery live here. Free tier, no card needed.</p>
-      <div class="card">
-        <p class="small">First-time setup:</p>
-        <ul class="landing-list">
-          <li>Create the account here</li>
-          <li>Verify your email from the inbox link</li>
-          <li>Use the same credentials in the web app and plugin</li>
-        </ul>
-      </div>
+      <p class="small">Use one account across the hosted app and plugin. Verification and password recovery live here.</p>
       <% if (!allowPublicRegistration) { %>
         <div class="card legal-note">Public signup is disabled right now.</div>
       <% } %>
       <% if (error) { %>
         <div class="card legal-note"><%= error %></div>
       <% } %>
-      <form method="post" action="/signup" class="auth-primary-form">
+      <% if (typeof oauthProviders !== "undefined" && oauthProviders.length) { %>
+        <div class="oauth-stack">
+          <% oauthProviders.forEach((provider) => { %>
+            <% if (provider.enabled && allowPublicRegistration) { %>
+              <a class="oauth-button" href="/auth/<%= provider.key %>?next=<%= encodeURIComponent(signupNext) %>">Continue with <%= provider.label %></a>
+            <% } %>
+          <% }) %>
+        </div>
+        <div class="auth-divider"><span>or create with email</span></div>
+      <% } %>
+      <form method="post" action="/signup">
         <input type="hidden" name="next" value="<%= signupNext %>">
         <label for="displayName">Display Name</label>
         <input id="displayName" autocomplete="name" name="displayName" value="<%= values.displayName %>" required>
@@ -44,18 +46,16 @@
           <input type="checkbox" name="marketingOptIn" value="yes" <%= values.marketingOptIn ? 'checked' : '' %>>
           <span>Send me educational music-rights articles and Split Sheet Studio product updates. Optional; unsubscribe anytime. See the <a href="/legal/privacy">Privacy Policy</a>.</span>
         </label>
-        <button type="submit" class="auth-primary-button" <%= allowPublicRegistration ? "" : "disabled" %>>Create account</button>
+        <button type="submit" <%= allowPublicRegistration ? "" : "disabled" %>>Create account</button>
       </form>
-      <% if (typeof oauthProviders !== "undefined" && oauthProviders.length) { %>
-        <div class="auth-divider"><span>or continue with</span></div>
-        <div class="oauth-stack">
-          <% oauthProviders.forEach((provider) => { %>
-            <% if (provider.enabled && allowPublicRegistration) { %>
-              <a class="oauth-button oauth-button-secondary" href="/auth/<%= provider.key %>?next=<%= encodeURIComponent(signupNext) %>">Continue with <%= provider.label %></a>
-            <% } %>
-          <% }) %>
-        </div>
-      <% } %>
+      <div class="auth-setup">
+        <p class="small">First-time setup:</p>
+        <ul class="landing-list">
+          <li>Create the account here</li>
+          <li>Verify your email from the inbox link</li>
+          <li>Use the same credentials in the web app and plugin</li>
+        </ul>
+      </div>
       <p class="small auth-links">
         <a href="/login?next=<%= encodeURIComponent(signupNext) %>">Already have an account? Sign in</a>
         <a href="/forgot-password">Forgot password</a>

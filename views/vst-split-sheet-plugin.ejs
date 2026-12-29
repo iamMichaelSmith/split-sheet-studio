@@ -16,7 +16,7 @@
   <meta name="twitter:title" content="VST Split Sheet Plugin for Your DAW">
   <meta name="twitter:description" content="Run Split Sheet Studio inside compatible Windows VST3 DAWs, or use the web app for the same hosted workflow.">
   <meta name="twitter:image" content="<%= socialImageUrl %>">
-  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=2">
   <link rel="stylesheet" href="/premium.css?v=3">
   <link rel="stylesheet" href="/plugin-skins.css">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.vstPluginLandingGraph(supportEmail)) %></script>
@@ -28,15 +28,15 @@
     <section class="store-hero premium-container">
       <div>
         <%- siteSchema.breadcrumbHtml([{ name: "Home", href: "/" }, { name: "VST split sheet plugin" }]) %>
-        <div class="eyebrow"><span class="eyebrow-dot"></span> Product guide · Windows VST3 workflow</div>
+        <div class="eyebrow"><span class="eyebrow-dot"></span> Product overview · Windows VST3 · DAW split sheet workflow</div>
         <h1>VST split sheet plugin<br><span>for the DAW session.</span></h1>
-        <p class="hero-lede">This is the product page for Split Sheet Studio inside your DAW: why the workflow matters, what the three screens do, and how the plugin stays in sync with the web app. Ready to install? Go to the <a href="/plugin">Windows download and install guide</a>.</p>
+        <p class="hero-lede">Split Sheet Studio is a Windows VST3 plugin and matching web app for capturing music split sheets while the session is still open. Add the song, set writer, publisher, and master shares that total 100%, collect signatures in the room or by secure link, and deliver one final PDF before everyone leaves.</p>
         <div class="hero-actions">
           <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Start free on the web →</a>
-          <a class="premium-button premium-button-ghost" href="/plugin">Download &amp; install</a>
           <a class="premium-button premium-button-ghost" href="/pricing">See Creator and Studio</a>
         </div>
         <div class="compatibility-row"><span>WINDOWS VST3</span><span>WEB APP</span><span>STANDALONE WINDOWS APP</span></div>
+        <p class="cross-link">Ready to install? <a href="/plugin">Go to the Windows download and install guide →</a></p>
       </div>
       <aside class="purchase-card">
         <div class="purchase-label">CURRENT PLANS</div>
@@ -65,31 +65,16 @@
       </div>
     </section>
 
-    <section class="premium-section premium-container" aria-labelledby="vst-landing-screens-title">
-      <div class="section-heading">
+    <section class="vst-screen-showcase vst-screen-showcase-zoom" aria-labelledby="vst-landing-screens-title">
+      <div class="premium-container vst-screen-showcase-heading">
         <div><div class="section-kicker">Inside the plugin</div><h2 id="vst-landing-screens-title">Song, contributors, review and send.</h2></div>
-        <p>Tap any screen to enlarge. On phones, each crop zooms the readable controls first.</p>
+        <p>The same three-step flow artists already see on the homepage, built to run next to the arrangement.</p>
       </div>
-      <div class="vst-shot-grid" aria-label="Split Sheet Studio plugin interface screens">
-        <a class="vst-shot-card" href="/vst-song.png" data-screenshot-zoom data-alt="Split Sheet Studio plugin song information screen">
-          <picture><source type="image/webp" srcset="/vst-song.webp"><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"></picture>
-          <span class="vst-shot-caption">01 · Song <span>Tap to enlarge</span></span>
-        </a>
-        <a class="vst-shot-card" href="/vst-contributors.png" data-screenshot-zoom data-alt="Split Sheet Studio plugin contributors and ownership screen">
-          <picture><source type="image/webp" srcset="/vst-contributors.webp"><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors and ownership screen" loading="lazy" decoding="async"></picture>
-          <span class="vst-shot-caption">02 · Contributors <span>Tap to enlarge</span></span>
-        </a>
-        <a class="vst-shot-card" href="/vst-review-send.png" data-screenshot-zoom data-alt="Split Sheet Studio plugin review and send screen">
-          <picture><source type="image/webp" srcset="/vst-review-send.webp"><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review and send screen" loading="lazy" decoding="async"></picture>
-          <span class="vst-shot-caption">03 · Review &amp; Send <span>Tap to enlarge</span></span>
-        </a>
+      <div class="vst-screen-banner" aria-label="Split Sheet Studio plugin interface screens">
+        <figure class="vst-screen-card vst-screen-card-left"><a class="vst-zoom" href="/vst-song.png" data-vst-zoom><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>01 · Song</figcaption></figure>
+        <figure class="vst-screen-card vst-screen-card-center"><a class="vst-zoom" href="/vst-contributors.png" data-vst-zoom><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors and ownership screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>02 · Contributors</figcaption></figure>
+        <figure class="vst-screen-card vst-screen-card-right"><a class="vst-zoom" href="/vst-review-send.png" data-vst-zoom><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review and send screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>03 · Review &amp; Send</figcaption></figure>
       </div>
-      <dialog class="screenshot-lightbox" data-screenshot-lightbox aria-label="Enlarged plugin screenshot">
-        <div class="screenshot-lightbox-inner">
-          <button type="button" class="screenshot-lightbox-close" data-screenshot-close>Close</button>
-          <img src="" alt="">
-        </div>
-      </dialog>
     </section>
 
     <section class="premium-section requirements-section">
@@ -110,6 +95,7 @@
         <div class="section-kicker">Launch pricing</div>
         <h2>Start free. Add the VST when volume grows.</h2>
         <p>Free covers 3 website split sheets sent per month. Creator is $7/month or $70/year for 50 sheets. Studio is $19/month or $190/year for unlimited sheets. Both paid plans include the Windows VST3 plugin and standalone Windows app during launch.</p>
+        <%- include('partials/trust-signals') %>
       </div>
       <div class="launch-price">
         <span>Creator starts at</span>
@@ -148,5 +134,6 @@
     </section>
   </main>
   <%- include('partials/site-footer') %>
-</div></body>
+</div><%- include('partials/vst-lightbox') %>
+</body>
 </html>

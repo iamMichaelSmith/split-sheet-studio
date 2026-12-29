@@ -16,8 +16,7 @@
   <meta name="twitter:description" content="Create music split sheets, validate ownership, collect remote signatures, and deliver final PDF records from the web or Windows VST3 plugin.">
   <meta name="twitter:image" content="<%= socialImageUrl %>">
   <meta name="theme-color" content="#171311">
-  <link rel="preload" as="image" href="/explainer-v3-poster.webp?v=3" type="image/webp" fetchpriority="high">
-  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=2">
   <link rel="stylesheet" href="/premium.css?v=3">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.homeGraph(supportEmail)) %></script>
   <script nonce="<%= cspNonce %>" type="application/ld+json">
@@ -51,39 +50,64 @@
         <div class="hero-copy">
           <div class="eyebrow"><span class="eyebrow-dot"></span> Studio paperwork, without leaving the session</div>
           <h1>Lock the split.<br><span>Keep the momentum.</span></h1>
-          <p class="hero-subline">Capture ownership, collect every signature, and deliver the final PDF before the session turns into an email chase.</p>
+          <p class="hero-lede">Capture composition and master ownership, collect every signature, and deliver the final record before the session turns into an email chase.</p>
           <div class="hero-actions">
             <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Start free <span aria-hidden="true">→</span></a>
             <a class="premium-button premium-button-ghost" href="#plugin">Explore the plugin</a>
           </div>
-          <div class="hero-proof" aria-label="Product highlights"><span>✓ Built in a working studio in Manor, Texas</span><span>✓ Free tier, no card needed</span><span>✓ Remote or in-session signing</span></div>
         </div>
-        <div class="hero-product hero-video-panel" aria-label="Split Sheet Studio explainer video">
-          <div class="hero-video-stage" data-hero-video>
-            <video class="hero-explainer-player" id="hero-explainer-player" playsinline preload="metadata" width="1280" height="720" poster="/explainer-v3-poster.webp?v=3" data-hero-video-el>
-              <source src="/explainer-v3-trimmed.mp4" type="video/mp4">
-              Your browser does not support HTML5 video. <a href="/explainer-v3-trimmed.mp4">Download the explainer video</a>.
-            </video>
-            <button type="button" class="hero-video-play" data-hero-video-play aria-controls="hero-explainer-player">
-              <span class="hero-video-play-icon" aria-hidden="true"></span>
-              <span class="hero-video-play-label">Watch the 60-second demo</span>
-            </button>
-          </div>
-          <div class="product-glow"></div>
+        <div class="hero-video" data-hero-video>
+          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1280" height="720" poster="/explainer-v3-poster.webp" aria-labelledby="hero-explainer-title">
+            <source src="/explainer-v3-trimmed.mp4" type="video/mp4">
+            Your browser does not support HTML5 video. <a href="/explainer-v3-trimmed.mp4">Download the explainer video</a>.
+          </video>
+          <button type="button" class="hero-poster" aria-controls="hero-explainer-player" hidden>
+            <svg class="hero-poster-wave" viewBox="0 0 1024 240" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect x="4" y="108" width="7" height="25" rx="3.5"/><rect x="20" y="92" width="7" height="56" rx="3.5"/><rect x="36" y="103" width="7" height="35" rx="3.5"/><rect x="52" y="99" width="7" height="42" rx="3.5"/><rect x="68" y="101" width="7" height="39" rx="3.5"/><rect x="84" y="91" width="7" height="59" rx="3.5"/><rect x="100" y="84" width="7" height="72" rx="3.5"/><rect x="116" y="81" width="7" height="79" rx="3.5"/><rect x="132" y="72" width="7" height="97" rx="3.5"/><rect x="148" y="85" width="7" height="71" rx="3.5"/><rect x="164" y="80" width="7" height="81" rx="3.5"/><rect x="180" y="91" width="7" height="59" rx="3.5"/><rect x="196" y="73" width="7" height="95" rx="3.5"/><rect x="212" y="84" width="7" height="72" rx="3.5"/><rect x="228" y="47" width="7" height="147" rx="3.5"/><rect x="244" y="69" width="7" height="102" rx="3.5"/><rect x="260" y="50" width="7" height="141" rx="3.5"/><rect x="276" y="67" width="7" height="106" rx="3.5"/><rect x="292" y="76" width="7" height="88" rx="3.5"/><rect x="308" y="67" width="7" height="107" rx="3.5"/><rect x="324" y="59" width="7" height="122" rx="3.5"/><rect x="340" y="32" width="7" height="177" rx="3.5"/><rect x="356" y="60" width="7" height="121" rx="3.5"/><rect x="372" y="26" width="7" height="189" rx="3.5"/><rect x="388" y="72" width="7" height="96" rx="3.5"/><rect x="404" y="59" width="7" height="122" rx="3.5"/><rect x="420" y="70" width="7" height="100" rx="3.5"/><rect x="436" y="40" width="7" height="161" rx="3.5"/><rect x="452" y="48" width="7" height="145" rx="3.5"/><rect x="468" y="22" width="7" height="197" rx="3.5"/><rect x="484" y="33" width="7" height="175" rx="3.5"/><rect x="500" y="42" width="7" height="156" rx="3.5"/><rect x="516" y="52" width="7" height="136" rx="3.5"/><rect x="532" y="69" width="7" height="102" rx="3.5"/><rect x="548" y="45" width="7" height="151" rx="3.5"/><rect x="564" y="62" width="7" height="116" rx="3.5"/><rect x="580" y="14" width="7" height="212" rx="3.5"/><rect x="596" y="69" width="7" height="103" rx="3.5"/><rect x="612" y="27" width="7" height="186" rx="3.5"/><rect x="628" y="65" width="7" height="111" rx="3.5"/><rect x="644" y="71" width="7" height="99" rx="3.5"/><rect x="660" y="65" width="7" height="110" rx="3.5"/><rect x="676" y="48" width="7" height="144" rx="3.5"/><rect x="692" y="41" width="7" height="158" rx="3.5"/><rect x="708" y="51" width="7" height="139" rx="3.5"/><rect x="724" y="42" width="7" height="157" rx="3.5"/><rect x="740" y="72" width="7" height="96" rx="3.5"/><rect x="756" y="74" width="7" height="93" rx="3.5"/><rect x="772" y="84" width="7" height="73" rx="3.5"/><rect x="788" y="61" width="7" height="119" rx="3.5"/><rect x="804" y="81" width="7" height="78" rx="3.5"/><rect x="820" y="53" width="7" height="134" rx="3.5"/><rect x="836" y="77" width="7" height="87" rx="3.5"/><rect x="852" y="73" width="7" height="95" rx="3.5"/><rect x="868" y="87" width="7" height="66" rx="3.5"/><rect x="884" y="94" width="7" height="52" rx="3.5"/><rect x="900" y="86" width="7" height="68" rx="3.5"/><rect x="916" y="90" width="7" height="61" rx="3.5"/><rect x="932" y="79" width="7" height="82" rx="3.5"/><rect x="948" y="98" width="7" height="45" rx="3.5"/><rect x="964" y="89" width="7" height="63" rx="3.5"/><rect x="980" y="105" width="7" height="30" rx="3.5"/><rect x="996" y="106" width="7" height="28" rx="3.5"/><rect x="1012" y="106" width="7" height="28" rx="3.5"/></svg>
+            <span class="hero-poster-brand" aria-hidden="true"><%- include('partials/brand-logo', { logoWidth: 40, logoHeight: 40, logoAlt: '', logoSmall: true }) %><span>Split Sheet <em>Studio</em></span></span>
+            <span class="hero-poster-cta"><span class="hero-poster-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" focusable="false"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z" fill="currentColor"/></svg></span><span class="hero-poster-label">Watch the 60-second demo</span></span>
+            <span class="hero-poster-steps" aria-hidden="true"><span><b>01</b> Song</span><span><b>02</b> Contributors</span><span><b>03</b> Review &amp; Send</span></span>
+          </button>
         </div>
       </section>
 
-      <section class="hero-seo-section premium-container" aria-labelledby="hero-explainer-title">
-        <div class="hero-seo-copy">
-          <div class="section-kicker">Music split sheets, explained</div>
-          <h2 id="hero-explainer-title">Music Split Sheet Explained: Lock the Split with Split Sheet Studio</h2>
-          <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
-          <details class="hero-video-transcript">
-            <summary>Transcript</summary>
-            <p>A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money.</p>
-            <p>Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF.</p>
-            <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house.</p>
-          </details>
+      <script nonce="<%= cspNonce %>">
+        (function () {
+          var stage = document.querySelector('[data-hero-video]');
+          if (!stage) return;
+          var video = stage.querySelector('video');
+          var poster = stage.querySelector('.hero-poster');
+          function reveal() {
+            poster.hidden = true;
+            video.controls = true;
+          }
+          video.controls = false;
+          poster.hidden = false;
+          poster.addEventListener('click', function () {
+            reveal();
+            video.focus();
+            var playing = video.play();
+            if (playing && playing.catch) playing.catch(function () {});
+          });
+          video.addEventListener('play', reveal);
+        })();
+      </script>
+
+      <section class="hero-explainer-video" aria-labelledby="hero-explainer-title">
+        <div class="premium-container hero-explainer-grid">
+          <div>
+            <div class="section-kicker">About the demo</div>
+            <h2 id="hero-explainer-title">Music Split Sheet Explained: Lock the Split with Split Sheet Studio</h2>
+            <div class="hero-proof" aria-label="Product highlights"><span>✓ Built in a working studio</span><span>✓ Remote or in-session signing</span><span>✓ Final PDF for every signer</span></div>
+          </div>
+          <div>
+            <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
+            <details class="hero-video-transcript">
+              <summary>Transcript</summary>
+              <p>A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money.</p>
+              <p>Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF.</p>
+              <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house.</p>
+            </details>
+          </div>
         </div>
       </section>
 
@@ -94,7 +118,7 @@
           <div><div class="section-kicker">Built for real sessions</div><h2 id="reputation-title">A cleaner closeout for every kind of music team.</h2></div>
           <p>Split Sheet Studio is designed for the people who need credits, percentages, signatures, and final records handled before the collaboration gets scattered.</p>
         </div>
-        <div class="audience-grid premium-container" aria-label="Split Sheet Studio use cases">
+        <div class="premium-container audience-grid" role="group" aria-label="Split Sheet Studio use cases">
           <article class="review-card"><p>Recording studios</p><blockquote>Close sessions with completed credits, songwriter splits, producer shares, and signed records before files leave the room.</blockquote><small>Studio workflow</small></article>
           <article class="review-card"><p>Producers</p><blockquote>Capture beat splits, publishing shares, master ownership, and collaborator emails while the creative details are still fresh.</blockquote><small>Producer workflow</small></article>
           <article class="review-card"><p>Songwriters</p><blockquote>Confirm writer percentages, PRO details, publisher information, and ownership terms before the release process starts.</blockquote><small>Publishing workflow</small></article>
@@ -106,15 +130,15 @@
         </div>
       </section>
 
-      <section class="vst-screen-showcase" aria-labelledby="vst-screen-showcase-title">
+      <section class="vst-screen-showcase vst-screen-showcase-zoom" aria-labelledby="vst-screen-showcase-title">
         <div class="premium-container vst-screen-showcase-heading">
           <div><div class="section-kicker">The complete plugin workflow</div><h2 id="vst-screen-showcase-title">One session. Three focused steps.</h2></div>
           <p>Move from song details to contributors, signatures, review, and delivery without breaking the creative flow.</p>
         </div>
         <div class="vst-screen-banner" aria-label="Split Sheet Studio plugin interface screens">
-          <figure class="vst-screen-card vst-screen-card-left"><picture><source type="image/webp" srcset="/vst-song.webp"><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"></picture><figcaption>01 · Song</figcaption></figure>
-          <figure class="vst-screen-card vst-screen-card-center"><picture><source type="image/webp" srcset="/vst-contributors.webp"><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors, ownership splits, and signature screen" loading="lazy" decoding="async"></picture><figcaption>02 · Contributors</figcaption></figure>
-          <figure class="vst-screen-card vst-screen-card-right"><picture><source type="image/webp" srcset="/vst-review-send.webp"><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review, confirmations, recipients, and delivery screen" loading="lazy" decoding="async"></picture><figcaption>03 · Review &amp; Send</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-left"><a class="vst-zoom" href="/vst-song.png" data-vst-zoom><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>01 · Song</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-center"><a class="vst-zoom" href="/vst-contributors.png" data-vst-zoom><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors, ownership splits, and signature screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>02 · Contributors</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-right"><a class="vst-zoom" href="/vst-review-send.png" data-vst-zoom><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review, confirmations, recipients, and delivery screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>03 · Review &amp; Send</figcaption></figure>
         </div>
       </section>
 
@@ -146,11 +170,11 @@
 
       <section class="premium-section remote-section"><div class="premium-container remote-grid"><div class="remote-visual"><div class="city-node"><i></i><strong>Studio A</strong><small>Producer signed</small></div><div class="route-line"><span>Secure invite</span></div><div class="city-node"><i></i><strong>Studio B</strong><small>Artist signs remotely</small></div></div><div><div class="section-kicker">Made for remote collaboration</div><h2>Different studios. Different states. One final agreement.</h2><p>Send each contributor a secure review link. The split stays pending until everyone confirms, with reminder emails nudging pending collaborators a few times until they sign. After the final signature, the completed packet is automatically delivered to every selected recipient.</p></div></div></section>
 
-      <section class="premium-section premium-container launch-card"><div><div class="section-kicker">Launch pricing</div><h2>Put rights clarity in every session.</h2><p>Start free with 3 split sheets sent per month. Upgrade to Creator at $7/month for 50 sheets, or Studio at $19/month for unlimited sheets, when sessions become regular. The Windows VST3 plugin and standalone app are included with both paid packages.</p><ul class="trust-signal-row" aria-label="Trust signals"><li>Built in a working studio in Manor, Texas</li><li>Free tier, no card needed</li><li>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a></li><li><a href="https://www.instagram.com/splitsheetstudio/" target="_blank" rel="noopener noreferrer">@splitsheetstudio</a> on Instagram</li></ul></div><div class="launch-price"><span>Creator starts at</span><strong>$7/mo</strong><a class="premium-button premium-button-primary" href="/pricing"><%= stripeEnabled ? 'Choose a package' : 'View launch packages' %></a></div></section>
+      <section class="premium-section premium-container launch-card"><div><div class="section-kicker">Launch pricing</div><h2>Put rights clarity in every session.</h2><p>Start free with 3 split sheets sent per month. Upgrade to Creator at $7/month for 50 sheets, or Studio at $19/month for unlimited sheets, when sessions become regular. The Windows VST3 plugin and standalone app are included with both paid packages.</p><%- include('partials/trust-signals') %></div><div class="launch-price"><span>Creator starts at</span><strong>$7/mo</strong><a class="premium-button premium-button-primary" href="/pricing"><%= stripeEnabled ? 'Choose a package' : 'View launch packages' %></a></div></section>
 
       <section class="premium-section premium-container editorial-section"><div class="section-heading compact"><div><div class="section-kicker">The rights room</div><h2>Practical guidance for working creators.</h2></div><a class="text-link" href="<%= blogUrl %>">Read all articles →</a></div><div class="editorial-grid"><% latestPosts.forEach((post, index) => { %><article class="editorial-card <%= index === 0 ? 'editorial-featured' : '' %>"><div class="editorial-number">0<%= index + 1 %></div><div class="pill"><%= post.category %></div><h3><a href="/blog/<%= post.slug %>"><%= post.title %></a></h3><p><%= post.excerpt %></p><small><%= post.readingMinutes %> min read</small></article><% }) %></div></section>
 
-      <section id="newsletter" class="premium-section newsletter-section"><div class="premium-container newsletter-grid"><div><div class="section-kicker">The session rights list</div><h2>Useful music-rights guidance, not inbox noise.</h2><p>Get practical articles about split sheets, publishing, PRO registration, sync licensing readiness, and studio documentation.</p></div><form method="post" action="/newsletter/subscribe" class="newsletter-form"><div class="newsletter-fields"><input name="displayName" autocomplete="name" placeholder="Your name"><input type="email" name="email" autocomplete="email" placeholder="Email address" required></div><label class="newsletter-consent"><input type="checkbox" name="marketingOptIn" value="yes" required><span>I want educational emails and product updates from Split Sheet Studio. I can unsubscribe anytime. See the <a href="/legal/privacy">Privacy Policy</a>.</span></label><button class="premium-button premium-button-primary" type="submit">Join the list →</button><% if (newsletterStatus === 'subscribed') { %><p class="newsletter-message success">You’re on the list.</p><% } else if (newsletterStatus === 'consent-required') { %><p class="newsletter-message">Please check the consent box to subscribe.</p><% } else if (newsletterStatus === 'invalid-email') { %><p class="newsletter-message">Enter a valid email address.</p><% } %></form></div></section>
+      <section id="newsletter" class="premium-section newsletter-section"><div class="premium-container newsletter-grid"><div><div class="section-kicker">The session rights list</div><h2>Useful music-rights guidance, not inbox noise.</h2><p>Get practical articles about split sheets, publishing, PRO registration, sync licensing readiness, and studio documentation.</p></div><form method="post" action="/newsletter/subscribe" class="newsletter-form"><div class="newsletter-fields"><input name="displayName" autocomplete="name" placeholder="Your name" aria-label="Your name"><input type="email" name="email" autocomplete="email" placeholder="Email address" aria-label="Email address" required></div><label class="newsletter-consent"><input type="checkbox" name="marketingOptIn" value="yes" required><span>I want educational emails and product updates from Split Sheet Studio. I can unsubscribe anytime. See the <a href="/legal/privacy">Privacy Policy</a>.</span></label><button class="premium-button premium-button-primary" type="submit">Join the list →</button><% if (newsletterStatus === 'subscribed') { %><p class="newsletter-message success">You’re on the list.</p><% } else if (newsletterStatus === 'consent-required') { %><p class="newsletter-message">Please check the consent box to subscribe.</p><% } else if (newsletterStatus === 'invalid-email') { %><p class="newsletter-message">Enter a valid email address.</p><% } %></form></div></section>
 
       <section class="premium-section premium-container faq-section" id="faq">
         <div class="section-kicker">Questions</div>
@@ -159,9 +183,10 @@
       </section>
 
       <section class="final-cta premium-container"><div class="brand-mark brand-mark-cta" aria-hidden="true"><%- include('partials/brand-logo', { logoWidth: 116, logoHeight: 116, logoAlt: '', logoClass: 'brand-logo-img' }) %></div><h2>Make the agreement part of the session.</h2><p>Create your account and run the complete split-sheet workflow from browser or plugin.</p><div class="hero-actions centered"><a class="premium-button premium-button-primary" href="<%= signupUrl %>">Create account →</a><a class="premium-button premium-button-ghost" href="<%= appUrl %>">Open the app</a></div></section>
-<section class="home-featured-on" aria-label="Featured on"><p>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a> &middot; <a href="https://twelve.tools" target="_blank" rel="noopener">Twelve.tools</a> &middot; <a href="/featured">more</a></p></section>
+      <section class="home-featured-on" aria-label="Featured on"><p>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a> &middot; <a href="https://twelve.tools" target="_blank" rel="noopener">Twelve.tools</a> &middot; <a href="/featured">more</a></p></section>
     </main>
     <%- include('partials/site-footer') %>
   </div>
+<%- include('partials/vst-lightbox') %>
 </body>
 </html>

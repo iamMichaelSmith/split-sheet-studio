@@ -1,4 +1,10 @@
-<!doctype html>
+<%
+  // Fall back to the installer link when an older server build does not pass the download CTA locals.
+  const pluginHasCtaLocals = typeof canDownloadPlugin !== 'undefined' && typeof downloadCtaHref !== 'undefined' && typeof downloadCtaLabel !== 'undefined';
+  const pluginCanDownload = pluginHasCtaLocals ? canDownloadPlugin : true;
+  const pluginCtaHref = pluginHasCtaLocals ? downloadCtaHref : installerUrl;
+  const pluginCtaLabel = pluginHasCtaLocals ? downloadCtaLabel : 'Download Windows ' + pluginVersionLabel + ' installer →';
+%><!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,7 +13,7 @@
   <link rel="canonical" href="https://splitsheetstudio.com/plugin"><meta name="theme-color" content="#171311">
   <meta property="og:type" content="website"><meta property="og:title" content="Split Sheet Studio Windows Plugin | VST3 Download"><meta property="og:description" content="Download the Windows VST3 plugin and standalone app for DAW-based music split sheets, remote signatures, and final PDF delivery."><meta property="og:url" content="https://splitsheetstudio.com/plugin"><meta property="og:image" content="<%= socialImageUrl %>"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="Split Sheet Studio Windows VST3 Plugin"><meta name="twitter:description" content="Create music split sheets directly inside compatible Windows VST3 DAWs."><meta name="twitter:image" content="<%= socialImageUrl %>">
-  <link rel="stylesheet" href="/style.css?v=3"><link rel="stylesheet" href="/premium.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=2"><link rel="stylesheet" href="/premium.css?v=3">
   <link rel="stylesheet" href="/plugin-skins.css">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.pluginGraph(supportEmail)) %></script>
   <%- include('partials/site-icons') %>
@@ -19,18 +25,18 @@
       <div>
         <%- siteSchema.breadcrumbHtml([{ name: "Home", href: "/" }, { name: "Windows plugin" }]) %>
         <div class="eyebrow"><span class="eyebrow-dot"></span> Download &amp; install · Windows <%= pluginVersionLabel %></div>
-        <h1>Download Split Sheet Studio<br><span>for Windows.</span></h1>
-        <p class="hero-lede">This page is the installer checklist: download Windows <%= pluginVersionLabel %>, install the VST3 and standalone app, rescan your DAW, then sign in with your hosted account. Looking for the product overview instead? See the <a href="/vst-split-sheet-plugin">VST split sheet plugin guide</a>.</p>
+        <h1>Get Split Sheet Studio<br><span>inside your DAW.</span></h1>
+        <p class="hero-lede">Install the Windows plugin, sign in with your hosted account, create a split sheet, send remote signature links, and confirm the final PDF delivery.</p>
         <div class="hero-actions">
-          <a class="premium-button premium-button-primary" href="<%= canDownloadPlugin ? '#windows-download' : downloadCtaHref %>"><%= canDownloadPlugin ? 'Download plugin' : (typeof webUser !== 'undefined' && webUser ? 'Upgrade to download' : 'Get Creator to download') %></a>
-          <a class="premium-button premium-button-ghost" href="<%= canDownloadPlugin ? pricingUrl : signupUrl %>"><%= canDownloadPlugin ? 'Compare plans' : 'Create account' %></a>
-          <a class="premium-button premium-button-ghost" href="/vst-split-sheet-plugin">Product overview</a>
+          <a class="premium-button premium-button-primary" href="<%= pluginCanDownload ? '#windows-download' : pluginCtaHref %>"><%= pluginCanDownload ? 'Download Windows ' + pluginVersionLabel : (typeof webUser !== 'undefined' && webUser ? 'Upgrade to download' : 'Get Creator to download') %></a>
+          <a class="premium-button premium-button-ghost" href="<%= pluginCanDownload ? pricingUrl : signupUrl %>"><%= pluginCanDownload ? 'Compare plans' : 'Create account' %></a>
         </div>
+        <p class="cross-link">New to the plugin? <a href="/vst-split-sheet-plugin">See what the VST split sheet plugin does →</a></p>
       </div>
       <aside class="purchase-card">
-        <div class="purchase-label">WINDOWS <%= pluginVersionLabel %></div>
+        <div class="purchase-label">WINDOWS <%= pluginVersionLabel %> DOWNLOAD</div>
         <h2>VST3 plugin + standalone app</h2>
-        <p>Current Windows release <%= pluginVersionLabel %> for compatible 64-bit DAWs, with the standalone app included for sessions outside the host.</p>
+        <p>Built for compatible 64-bit Windows DAWs, with the standalone Windows app included for sessions outside the DAW.</p>
         <ul>
           <li>Installs VST3 to the standard Windows folder</li>
           <li>Installs standalone app for quick access</li>
@@ -40,21 +46,19 @@
       </aside>
     </section>
 
-    <%- include('partials/new-skins', { skinsSectionId: 'new-skins' }) %>
-
     <section id="windows-download" class="premium-section premium-container included-section">
       <div class="section-heading">
         <div><div class="section-kicker">Install checklist</div><h2>Run this sequence for a clean Windows DAW setup.</h2></div>
         <p>Close your DAW before installing because audio hosts can lock the VST3 file while it is loaded.</p>
       </div>
       <div class="feature-list-grid">
-        <div><span>01</span><h3>Download</h3><p><%= canDownloadPlugin ? 'Your Creator or Studio plan includes the Windows installer.' : 'Creator and Studio include the Windows installer.' %> The installer, VST3 plugin, and standalone app are digitally signed by Blak Marigold Pro LLC.</p></div>
+        <div><span>01</span><h3>Download</h3><p><%= !pluginHasCtaLocals ? 'Sign in with a Creator or Studio account and download Windows ' + pluginVersionLabel + '.' : (pluginCanDownload ? 'Your Creator or Studio plan includes the Windows ' + pluginVersionLabel + ' installer.' : 'Creator and Studio include the Windows ' + pluginVersionLabel + ' installer.') %> The installer, VST3 plugin, and standalone app are digitally signed by Blak Marigold Pro LLC.</p></div>
         <div><span>02</span><h3>Install</h3><p>Run the installer. It places the plugin in <code>C:\Program Files\Common Files\VST3</code> and adds the standalone app.</p></div>
         <div><span>03</span><h3>Rescan</h3><p>Open your VST3-compatible Windows DAW, run its plug-in scan if needed, then search for “Split Sheet Studio” under effects.</p></div>
         <div><span>04</span><h3>Test</h3><p>Sign in, create a two-person split, send invite links, sign both links, and confirm both final emails arrive.</p></div>
       </div>
-      <div class="hero-actions centered"><a class="premium-button premium-button-primary" href="<%= downloadCtaHref %>"><%= downloadCtaLabel %></a></div>
-      <% if (!canDownloadPlugin) { %><p class="centered small" style="margin-top:14px;color:var(--bm-taupe)">Free accounts keep the website workflow. Plugin downloads stay with Creator and Studio.</p><% } %>
+      <div class="hero-actions centered"><a class="premium-button premium-button-primary" href="<%= pluginCtaHref %>"><%= pluginCtaLabel %></a></div>
+      <% if (!pluginCanDownload) { %><p class="cta-note">Free accounts keep the website workflow. Plugin downloads stay with Creator and Studio.</p><% } %>
     </section>
 
     <section class="premium-section requirements-section">
@@ -69,6 +73,8 @@
         </ul>
       </div>
     </section>
+
+    <%- include('partials/new-skins', { skinsSectionId: 'new-skins' }) %>
 
     <section class="premium-section premium-container faq-section">
       <div class="section-kicker">Download notes</div>

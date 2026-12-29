@@ -1,0 +1,28 @@
+<dialog class="vst-lightbox" aria-labelledby="vst-lightbox-title">
+  <div class="vst-lightbox-bar"><p id="vst-lightbox-title"></p><button type="button" class="vst-lightbox-close">Close</button></div>
+  <div class="vst-lightbox-scroll" tabindex="0" role="region" aria-label="Enlarged plugin screenshot"><img alt="" width="1600" height="1214"></div>
+  <p class="vst-lightbox-tip">Drag to look around the screen.</p>
+</dialog>
+<script nonce="<%= cspNonce %>">
+  (function () {
+    var dialog = document.querySelector('.vst-lightbox');
+    if (!dialog || typeof dialog.showModal !== 'function') return;
+    var image = dialog.querySelector('img');
+    var title = dialog.querySelector('#vst-lightbox-title');
+    var scroller = dialog.querySelector('.vst-lightbox-scroll');
+    document.querySelectorAll('[data-vst-zoom]').forEach(function (link) {
+      link.setAttribute('aria-haspopup', 'dialog');
+      link.addEventListener('click', function (event) {
+        if (event.metaKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        image.src = link.getAttribute('href');
+        image.alt = link.querySelector('img').alt;
+        title.textContent = link.closest('figure').querySelector('figcaption').textContent;
+        dialog.showModal();
+        scroller.scrollTo(0, 0);
+      });
+    });
+    dialog.querySelector('.vst-lightbox-close').addEventListener('click', function () { dialog.close(); });
+    dialog.addEventListener('click', function (event) { if (event.target === dialog) dialog.close(); });
+  })();
+</script>
