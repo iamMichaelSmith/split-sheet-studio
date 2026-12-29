@@ -425,7 +425,7 @@ function freeTemplateGraph(email) {
       description: "Download a free printable music split sheet template covering song info, writers, producers, roles, PRO, IPI/CAE, publishing and master splits totaling 100 percent, signatures, and date.",
       isPartOf: { "@id": `${SITE}/#website` },
       about: { "@id": ORGANIZATION_ID },
-      primaryImageOfPage: `${SITE}/vst-contributors.png`
+      primaryImageOfPage: `${SITE}/og-image.png`
     },
     {
       "@type": "DigitalDocument",
@@ -533,7 +533,7 @@ function appComparisonGraph(email) {
       description: "Compare the best split sheet app options, from paper templates and generic e-sign tools to music split sheet apps, and see how Split Sheet Studio fits.",
       isPartOf: { "@id": `${SITE}/#website` },
       about: { "@id": ORGANIZATION_ID },
-      primaryImageOfPage: `${SITE}/vst-contributors.png`
+      primaryImageOfPage: `${SITE}/og-image.png`
     },
     softwareApplicationNode(),
     faqNode(appComparisonFaqs)
@@ -556,7 +556,7 @@ function remoteSigningGraph(email) {
       description: "Learn how remote music split sheet signing works, compare ways to sign split sheets online, and see how Split Sheet Studio collects signatures and a final PDF.",
       isPartOf: { "@id": `${SITE}/#website` },
       about: { "@id": ORGANIZATION_ID },
-      primaryImageOfPage: `${SITE}/vst-review-send.png`
+      primaryImageOfPage: `${SITE}/og-image.png`
     },
     softwareApplicationNode(),
     faqNode(remoteSigningFaqs)

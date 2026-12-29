@@ -16,6 +16,7 @@ juce_add_binary_data(SplitSheetAssets
   SOURCES
     ../public/bronze-texture.png
     assets/splitsheet-logo.png
+    assets/splitsheet-logo-small.png
     assets/paper-thin.png
     assets/denim.png
     assets/soft.png
@@ -53,8 +54,8 @@ juce_add_plugin(SplitSheetStudio
   PLUGIN_CODE ${SPLIT_SHEET_PLUGIN_CODE}
   FORMATS ${SPLIT_SHEET_PLUGIN_FORMATS}
   PRODUCT_NAME "Split Sheet Studio"
-  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/splitsheet-logo.png"
-  ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/splitsheet-logo.png"
+  ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/splitsheet-icon-big.png"
+  ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/splitsheet-icon-small.png"
   AU_MAIN_TYPE kAudioUnitType_Effect
   AU_SANDBOX_SAFE TRUE
   HARDENED_RUNTIME_ENABLED TRUE

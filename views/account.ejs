@@ -4,15 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Account | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <script nonce="<%= cspNonce %>" src="/site-controls.js" defer></script>
   <link rel="stylesheet" href="/plugin-skins.css">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap account-wrap">
     <div class="timeline-top account-top">
       <div>
+        <%- include('partials/app-logo') %>
         <div class="stat-label">Signed in</div>
         <h1>Account</h1>
         <p class="small"><b><%= user.displayName %></b> · <%= user.email %></p>

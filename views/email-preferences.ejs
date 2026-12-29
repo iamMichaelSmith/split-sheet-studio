@@ -4,12 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Email preferences | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
 </head>
 <body>
   <div class="wrap auth-wrap">
     <div class="auth-card card">
+      <%- include('partials/app-logo') %>
       <h1>Email preferences</h1>
       <% if (updated || contact.marketingStatus === 'unsubscribed') { %>
         <p>You are unsubscribed from Split Sheet Studio marketing emails.</p>

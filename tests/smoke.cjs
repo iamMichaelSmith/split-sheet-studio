@@ -194,16 +194,15 @@ async function main() {
     const contactHtml = await contact.text();
     if (!contact.ok || !contactHtml.includes('mailto:')) throw new Error('contact page failed');
     if (contactHtml.includes('512-593-1267') || contactHtml.includes('5125931267')) throw new Error('contact page must not publish the studio phone number');
-    if (!contactHtml.includes('https://www.instagram.com/splitsheetstudio/')) throw new Error('contact page must link to @splitsheetstudio');
-
     const marketingHome = await fetch(`http://127.0.0.1:${port}/`, {
       headers: { 'x-forwarded-host': 'splitsheetstudio.test' }
     });
     const marketingHomeHtml = await marketingHome.text();
-    if (!marketingHome.ok || !marketingHomeHtml.includes('https://www.instagram.com/splitsheetstudio/')) {
+    const marketingFooter = (marketingHomeHtml.match(/<footer[\s\S]*?<\/footer>/) || [''])[0];
+    if (!marketingHome.ok || !marketingFooter.includes('href="https://www.instagram.com/splitsheetstudio/"')) {
       throw new Error('marketing footer must link to @splitsheetstudio Instagram');
     }
-    if (!marketingHomeHtml.includes('https://www.blakmarigold.com')) {
+    if (!marketingFooter.includes('https://www.blakmarigold.com')) {
       throw new Error('footer must keep the Blak Marigold Studio website link');
     }
 
@@ -212,14 +211,17 @@ async function main() {
     if ((logo.headers.get('cache-control') || '').includes('no-store')) throw new Error('logo must not inherit private no-store headers');
     if ((logo.headers.get('x-robots-tag') || '').includes('noindex')) throw new Error('logo must not be noindex');
 
-    const ogImage = await fetch(`http://127.0.0.1:${port}/og-image.png`);
-    if (!ogImage.ok) throw new Error('og-image asset failed');
-    const favicon = await fetch(`http://127.0.0.1:${port}/favicon.ico`);
-    if (!favicon.ok) throw new Error('favicon.ico asset failed');
-    const appleTouch = await fetch(`http://127.0.0.1:${port}/apple-touch-icon.png`);
-    if (!appleTouch.ok) throw new Error('apple-touch-icon asset failed');
-    const webManifest = await fetch(`http://127.0.0.1:${port}/site.webmanifest`);
-    if (!webManifest.ok) throw new Error('site.webmanifest failed');
+    const marketingHead = marketingHomeHtml.split('</head>')[0];
+    if (!/<meta property="og:image" content="[^"]*\/og-image\.png">/.test(marketingHead)) throw new Error('og:image must use the branded social image');
+    if (!/<meta name="twitter:image" content="[^"]*\/og-image\.png">/.test(marketingHead)) throw new Error('twitter:image must use the branded social image');
+    const brandAssets = ['/favicon.ico', '/favicon-16x16.png', '/favicon-32x32.png', '/apple-touch-icon.png'];
+    for (const asset of brandAssets) {
+      if (!marketingHead.includes(`href="${asset}"`)) throw new Error(`${asset} must be linked in <head>`);
+    }
+    for (const asset of [...brandAssets, '/og-image.png', '/split-sheet-studio-logo-small.webp', '/split-sheet-studio-logo-transparent.png']) {
+      const response = await fetch(`http://127.0.0.1:${port}${asset}`);
+      if (!response.ok) throw new Error(`${asset} asset failed`);
+    }
 
     const securityTxt = await fetch(`http://127.0.0.1:${port}/.well-known/security.txt`);
     if (!securityTxt.ok || !(await securityTxt.text()).includes('Contact: mailto:Contact@blakmarigold.com')) throw new Error('security.txt failed');

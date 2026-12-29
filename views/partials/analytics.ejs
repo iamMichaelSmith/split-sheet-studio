@@ -1,4 +1,3 @@
-<%- include('site-icons') %>
 <% if (typeof gaMeasurementId === "string" && gaMeasurementId) { %>
   <% const gaPendingEvents = (typeof consumeGaEvents === "function") ? consumeGaEvents() : []; %>
   <script nonce="<%= cspNonce %>" async src="https://www.googletagmanager.com/gtag/js?id=<%= encodeURIComponent(gaMeasurementId) %>"></script>

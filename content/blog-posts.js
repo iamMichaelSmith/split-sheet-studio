@@ -1868,7 +1868,7 @@ function withReadingMeta(post) {
           datePublished: post.publishedAt,
           dateModified: post.updatedAt || post.publishedAt,
           mainEntityOfPage: `https://splitsheetstudio.com/blog/${post.slug}`,
-          image: "https://splitsheetstudio.com/vst-contributors.png",
+          image: "https://splitsheetstudio.com/og-image.png",
           author: post.author ? {
             "@type": "Person",
             name: post.author.name,

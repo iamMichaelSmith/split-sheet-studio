@@ -3015,7 +3015,6 @@ app.get("/llms.txt", publicPageLimiter, (req, res) => {
     `- Support: ${marketingSiteUrl("/support")}`,
     `- About: ${marketingSiteUrl("/about")}`,
     `- Contact: ${marketingSiteUrl("/contact")}`,
-    `- Instagram: https://www.instagram.com/splitsheetstudio/`,
     "",
     "## Blog Guides",
     ...posts.map((post) => `- ${post.title}: ${marketingSiteUrl(`/blog/${post.slug}`)} - ${post.excerpt}`),

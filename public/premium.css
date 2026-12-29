@@ -56,17 +56,15 @@ body.premium-site {
   background: radial-gradient(circle at 35% 30%, #4c4339 0, #211c19 46%, #0e0c0b 100%);
   box-shadow: inset 0 0 0 5px rgba(246, 216, 123, .04), 0 12px 28px rgba(0, 0, 0, .35);
 }
-.brand-mark::before, .brand-mark::after { content: ""; position: absolute; inset: 6px; border: 1px solid rgba(248, 215, 111, .18); border-radius: 50%; }
-.brand-mark::after { inset: 10px; border-color: rgba(248, 215, 111, .28); }
 .brand-mark span { position: relative; z-index: 1; color: var(--bm-marigold); font-size: 13px; font-weight: 800; letter-spacing: -.05em; }
+.brand-logo { display: block; width: 100%; height: 100%; }
 .brand-logo-img {
   position: relative;
   z-index: 1;
-  width: 78%;
-  height: 78%;
+  width: 100%;
+  height: 100%;
   display: block;
   object-fit: contain;
-  border-radius: 50%;
   filter: drop-shadow(0 2px 8px rgba(248, 215, 111, .18));
 }
 .brand-mark-nav { width: 42px; height: 42px; }
@@ -342,9 +340,10 @@ body.premium-site {
 .footer-grid a:not(.site-brand) { color: var(--bm-taupe); font-size: 12px; text-decoration: none; }
 .footer-grid a:hover { color: var(--bm-marigold); }
 .footer-grid p { max-width: 270px; color: var(--bm-taupe); font-size: 12px; }
-.footer-social { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
-.footer-social a { color: var(--bm-sand); font-size: 12px; font-weight: 700; letter-spacing: .04em; text-decoration: none; }
-.footer-social a:hover { color: var(--bm-marigold); }
+.footer-grid p:has(+ .footer-social) { margin-bottom: 4px; }
+.footer-social { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+.footer-social a { display: inline-flex; align-items: center; gap: 7px; }
+.footer-social svg { flex: 0 0 auto; }
 .footer-bottom { display: flex; justify-content: space-between; gap: 20px; padding-block: 20px 30px; border-top: 1px solid var(--bm-line); color: #796d62; font-size: 10px; }
 
 /* Commercial SEO guide body inside store pages */
@@ -749,10 +748,8 @@ body.premium-site::before {
   background: radial-gradient(circle at 50% 50%, #16120b 0, #080806 72%, #020202 100%);
   box-shadow: inset 0 0 0 2px rgba(255, 237, 174, .08), 0 8px 20px rgba(0, 0, 0, .42), 0 0 28px rgba(248, 215, 111, .13);
 }
-.brand-mark::before, .brand-mark::after { border-color: rgba(248, 215, 111, .22); }
 .brand-mark span { color: #f8d76f; text-shadow: 0 1px 8px rgba(248, 215, 111, .35); }
 .brand-mark-cta { width: 76px; height: 76px; }
-.brand-mark-cta .brand-logo-img { width: 82%; height: 82%; }
 .premium-button-primary, .plugin-footer button {
   color: #321d12;
   border-color: #ffe38b;
