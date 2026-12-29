@@ -2952,12 +2952,15 @@ app.get("/sitemap.xml", publicPageLimiter, (req, res) => {
     "/free-split-sheet-template",
     "/vst-split-sheet-plugin",
     "/split-sheet-app-comparison",
-    "/remote-split-sheet-signing"
+    "/remote-split-sheet-signing",
+    "/split-sheet-generator"
   ];
   const staticUrls = ["/", "/pricing", "/plugin", ...month1SeoPaths, "/blog", "/support", "/about", "/contact", "/featured"].map((pathname) => ({
     pathname,
     lastmod: ["/about", "/contact", "/featured"].includes(pathname)
       ? "2026-12-04"
+      : pathname === "/split-sheet-generator"
+        ? "2026-12-28"
       : month1SeoPaths.includes(pathname)
         ? "2026-12-20"
         : "2026-09-13",
@@ -3008,6 +3011,7 @@ app.get("/llms.txt", publicPageLimiter, (req, res) => {
     `- Pricing: ${marketingSiteUrl("/pricing")}`,
     `- Blog: ${marketingSiteUrl("/blog")}`,
     `- Free split sheet template: ${marketingSiteUrl("/free-split-sheet-template")}`,
+    `- Online split sheet generator: ${marketingSiteUrl("/split-sheet-generator")}`,
     `- VST and DAW split sheet plugin: ${marketingSiteUrl("/vst-split-sheet-plugin")}`,
     `- Split sheet app comparison: ${marketingSiteUrl("/split-sheet-app-comparison")}`,
     `- Remote split sheet signing: ${marketingSiteUrl("/remote-split-sheet-signing")}`,
@@ -3165,6 +3169,12 @@ app.get("/split-sheet-app-comparison", publicPageLimiter, (req, res) => {
 });
 app.get("/remote-split-sheet-signing", publicPageLimiter, (req, res) => {
   return res.render("remote-split-sheet-signing", {
+    ...publicNavModel(),
+    socialImageUrl: socialImageUrl()
+  });
+});
+app.get("/split-sheet-generator", publicPageLimiter, (req, res) => {
+  return res.render("split-sheet-generator", {
     ...publicNavModel(),
     socialImageUrl: socialImageUrl()
   });
