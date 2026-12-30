@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Split Sheet Studio</title><link rel="stylesheet" href="/style.css?v=2"><%- include('partials/analytics') %><%- include('partials/site-icons') %></head><body><div class="wrap split-workflow-wrap"><div class="timeline-top"><div><%- include('partials/app-logo') %><div class="stat-label">New split sheet</div><h1>Document the session</h1><p class="small">Add the song, confirm contributors, then send signature links. Drafts autosave in this browser while you work.</p></div><div class="small"><% if (typeof user !== 'undefined' && user) { %>Signed in as <b><%= user.displayName %></b><br><a href="/account">Back to account</a><% } %></div></div><% if (typeof usage !== 'undefined' && usage) { %><div class="card usage-card"><b><%= usage.plan.name %></b> plan · <%= usage.used %>/<%= usage.unlimited ? 'Unlimited' : usage.limit %> split sheets used in <%= usage.window.label %><% if (!usage.unlimited) { %> · <%= usage.remaining %> remaining<% } %></div><% if (!usage.unlimited && !usage.canCreate) { %><div class="usage-limit-banner" role="status"><div><b>Free plan limit reached.</b> You have used all <%= usage.limit %> split sheets for <%= usage.window.label %>. Upgrade to send another sheet.</div><a class="button-link" href="/account?tab=plans">Upgrade plan</a></div><% } else if (!usage.unlimited && usage.remaining === 1) { %><div class="usage-limit-banner" role="status"><div><b>1 free split sheet left</b> this <%= usage.window.label %>. Upgrade anytime if you need more.</div><a class="button-link" href="/account?tab=plans">View plans</a></div><% } %><% } %><% if (error) { %><div class="card"><b><%= error %></b></div><% } %>
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Split Sheet Studio</title><link rel="stylesheet" href="/style.css?v=3"><%- include('partials/analytics') %><%- include('partials/site-icons') %></head><body><div class="wrap split-workflow-wrap"><div class="timeline-top"><div><%- include('partials/app-logo') %><div class="stat-label">New split sheet</div><h1>Document the session</h1><p class="small">Add the song, confirm contributors, then send signature links. Drafts autosave in this browser while you work.</p></div><div class="small"><% if (typeof user !== 'undefined' && user) { %>Signed in as <b><%= user.displayName %></b><br><a href="/account">Back to account</a><% } %></div></div><% if (typeof usage !== 'undefined' && usage) { %><div class="card usage-card"><b><%= usage.plan.name %></b> plan · <%= usage.used %>/<%= usage.unlimited ? 'Unlimited' : usage.limit %> split sheets used in <%= usage.window.label %><% if (!usage.unlimited) { %> · <%= usage.remaining %> remaining<% } %></div><% if (!usage.unlimited && !usage.canCreate) { %><div class="usage-limit-banner" role="status"><div><b>Free plan limit reached.</b> You have used all <%= usage.limit %> split sheets for <%= usage.window.label %>. Upgrade to send another sheet.</div><a class="button-link" href="/account?tab=plans">Upgrade plan</a></div><% } else if (!usage.unlimited && usage.remaining === 1) { %><div class="usage-limit-banner" role="status"><div><b>1 free split sheet left</b> this <%= usage.window.label %>. Upgrade anytime if you need more.</div><a class="button-link" href="/account?tab=plans">View plans</a></div><% } %><% } %><% if (error) { %><div class="card"><b><%= error %></b></div><% } %>
 
 <div class="card workflow-helper">
   <div>
@@ -124,13 +124,34 @@
 <p><a href="/account">Back to account</a></p></div>
 <script nonce="<%= cspNonce %>" src="/vendor/signature_pad/signature_pad.umd.min.js"></script>
 <script nonce="<%= cspNonce %>" src="/js/split-presets.js"></script>
+<script nonce="<%= cspNonce %>" src="/js/contributor-fields.js"></script>
 <script nonce="<%= cspNonce %>">
 const DRAFT_KEY = 'splitSheetDraft.v2.' + <%- JSON.stringify(user.id).replace(/</g, '\\u003c') %> + '.' + <%- JSON.stringify(typeof revisionSource !== 'undefined' && revisionSource ? revisionSource.id : 'new').replace(/</g, '\\u003c') %>;
 const SHARED_COMPUTER_KEY = 'splitSheetSharedComputer.v1';
 const DRAFT_TTL_MS = 12 * 60 * 60 * 1000;
 let restoringDraft = true;
 const COLLABORATOR_FIELDS = ['legalName','stageName','role','address','phone','email','pro','ipi','publisherName','publisherIpi','typedSignatureName'];
-const INVITE_OPTIONAL_FIELDS = new Set(['legalName','role','address','phone','pro','ipi','publisherName','publisherIpi']);
+const INVITE_OPTIONAL_FIELDS = new Set(['legalName','role','address','phone','pro','ipi','publisherName','publisherIpi','proMode','ipiMode','publisherMode','proOther']);
+const PRO_OPTIONS = <%- JSON.stringify(typeof PRO_OPTIONS !== 'undefined' && PRO_OPTIONS ? PRO_OPTIONS : [
+  { value: "", label: "Select PRO", disabled: true },
+  { value: "None", label: "Not registered with a PRO" },
+  { value: "ASCAP", label: "ASCAP" },
+  { value: "BMI", label: "BMI" },
+  { value: "SESAC", label: "SESAC" },
+  { value: "GMR", label: "GMR" },
+  { value: "Other", label: "Other / outside the U.S." }
+]).replace(/</g, '\\u003c') %>;
+const IPI_OPTIONS = <%- JSON.stringify(typeof IPI_OPTIONS !== 'undefined' && IPI_OPTIONS ? IPI_OPTIONS : [
+  { value: "", label: "Select IPI status", disabled: true },
+  { value: "Pending", label: "IPI pending / not assigned yet" },
+  { value: "Entered", label: "I will enter my IPI number" }
+]).replace(/</g, '\\u003c') %>;
+const PUBLISHER_OPTIONS = <%- JSON.stringify(typeof PUBLISHER_OPTIONS !== 'undefined' && PUBLISHER_OPTIONS ? PUBLISHER_OPTIONS : [
+  { value: "", label: "Select publisher status", disabled: true },
+  { value: "Self-published", label: "Self-published" },
+  { value: "No publisher", label: "No publisher / not administering publishing yet" },
+  { value: "Named", label: "Named publisher (enter below)" }
+]).replace(/</g, '\\u003c') %>;
 const DRAFT_EXCLUDED_FIELDS = new Set(['signatureData']);
 const pads = new Map();
 const SERVER_PREFILL = <%- JSON.stringify(typeof prefill !== 'undefined' ? prefill : null).replace(/</g, '\\u003c') %>;
@@ -190,6 +211,7 @@ function restoreDraft(){
     for(const entries of payload.contributors.slice(0,80)) {
       add(Object.fromEntries(entries.filter(e=>e.type !== 'checkbox').map(e=>[e.name,e.value])));
     }
+    document.querySelectorAll('.contributor-card').forEach((card) => window.ContributorFields && ContributorFields.hydrate(card));
     if(!c.children.length) add();
     return true;
   } catch {}
@@ -251,6 +273,10 @@ function saveCollaboratorsFromForm(){
 
 function escapeOptionText(value){
   return String(value || '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
+}
+
+function choiceOptionsHtml(options){
+  return (options || []).map((option) => `<option value="${escapeOptionText(option.value)}"${option.disabled ? ' disabled' : ''}${option.value ? '' : ' selected'}>${escapeOptionText(option.label)}</option>`).join('');
 }
 
 function collaboratorOptionLabel(profile){
@@ -352,6 +378,7 @@ function applyCollaboratorProfile(card, key){
     const node = card.querySelector(`[name="${name}"]`);
     if(node && profile[name] !== undefined) node.value = profile[name] || '';
   });
+  if(window.ContributorFields) ContributorFields.hydrate(card, profile);
   const typed = card.querySelector('[name="typedSignatureName"]');
   const previewId = typed?.id ? typed.id.replace('typed', 'typedPreview') : '';
   const preview = previewId ? document.getElementById(previewId) : null;
@@ -392,12 +419,36 @@ function add(prefill){
   c.insertAdjacentHTML('beforeend',`<details class="card contributor-card" open>
   <summary>Contributor #${i+1}</summary>
   <div class="collaborator-profile-row"><div><label>Saved collaborator</label><select class="collaborator-select" data-draft-ignore="true"><option value="">Select saved collaborator</option></select></div><p class="small">Search and one-click add from your saved roster.</p></div>
-  <p class="small contributor-required-note">Required now: legal name, role, email, phone, address, and ownership shares. For PRO / IPI / publisher you may enter None, Pending, N/A, Unaffiliated, or Self-published.</p>
+  <p class="small contributor-required-note">Required now: legal name, role, email, ownership shares, and a PRO / IPI / publisher choice. Phone and address are optional.</p>
   <div class="row"><div><label class="label-required">Legal name</label><input name="legalName" required></div><div><label>Stage name <span class="field-optional">(optional)</span></label><input name="stageName" placeholder="Optional artist name"></div></div>
-  <div class="row"><div><label class="label-required">Role</label><input name="role" placeholder="artist / producer / writer" required></div><div><label class="label-required">Phone</label><input name="phone" required></div></div>
-  <div class="row"><div><label class="label-required">Address</label><input name="address" required></div><div><label class="label-required">Email</label><input type="email" name="email" required></div></div>
-  <div class="row"><div><label class="label-required">PRO</label><input name="pro" required placeholder="ASCAP / BMI / None / Unaffiliated"></div><div><label class="label-required">IPI #</label><input name="ipi" required placeholder="Pending / N/A"></div></div>
-  <div class="row"><div><label class="label-required">Publisher name</label><input name="publisherName" required placeholder="Self-published / None"></div><div><label class="label-required">Publisher IPI #</label><input name="publisherIpi" required placeholder="N/A / Pending"></div></div>
+  <div class="row"><div><label class="label-required">Role</label><input name="role" placeholder="artist / producer / writer" required></div><div><label>Phone <span class="field-optional">(optional)</span></label><input name="phone" autocomplete="tel"></div></div>
+  <div class="row"><div><label>Address <span class="field-optional">(optional)</span></label><input name="address" autocomplete="street-address"></div><div><label class="label-required">Email</label><input type="email" name="email" required></div></div>
+  <div class="contributor-choice-fields" data-contributor-fields>
+    <div class="row">
+      <div>
+        <label class="label-required">PRO</label>
+        <select name="proMode" required>${choiceOptionsHtml(PRO_OPTIONS)}</select>
+        <p class="small field-hint">PRO means Performance Rights Organization, such as ASCAP, BMI, or SESAC. Choose “Not registered” if you have not joined one yet.</p>
+        <div data-choice-extra="proOther" hidden><label>PRO name</label><input name="proOther" placeholder="Enter your PRO"></div>
+        <input type="hidden" name="pro">
+      </div>
+      <div>
+        <label class="label-required">IPI / CAE</label>
+        <select name="ipiMode" required>${choiceOptionsHtml(IPI_OPTIONS)}</select>
+        <p class="small field-hint">IPI/CAE is the number your PRO assigns. Choose Pending if you do not have it yet.</p>
+        <div data-choice-extra="ipi" hidden><label>IPI number</label><input name="ipi" inputmode="numeric" placeholder="IPI / CAE number"></div>
+      </div>
+    </div>
+    <div class="row">
+      <div>
+        <label class="label-required">Publisher</label>
+        <select name="publisherMode" required>${choiceOptionsHtml(PUBLISHER_OPTIONS)}</select>
+        <p class="small field-hint">Self-published means you control your own publishing share. Choose a named publisher only if a company administers that share.</p>
+        <div data-choice-extra="publisherName" hidden><label>Publisher name</label><input name="publisherName" placeholder="Publisher legal name"></div>
+      </div>
+      <div data-choice-extra="publisherIpi"><label>Publisher IPI <span class="field-optional">(optional)</span></label><input name="publisherIpi" placeholder="N/A if none"></div>
+    </div>
+  </div>
   <div class="row"><div class="composition-field"><label class="label-required">Writer share %</label><input type="number" step="0.01" name="writerShare" required></div><div class="composition-field"><label class="label-required">Publisher share %</label><input type="number" step="0.01" name="publisherShare" required></div></div>
   <div class="row"><div class="master-field" style="display:none"><label>Master recording share %</label><input type="number" step="0.01" name="masterShare"></div><div></div></div>
   <div class="local-signature-fields">
@@ -426,13 +477,15 @@ function add(prefill){
   profileSelect.addEventListener('change', () => applyCollaboratorProfile(card, profileSelect.value));
   typed.addEventListener('input',()=>{preview.textContent=(typed.value||'First Last'); renderReview(); saveDraft(); saveCollaboratorFromCard(card);});
   card.querySelectorAll('input,select,textarea').forEach(i=> i.addEventListener('input', () => { updateTotals(); saveDraft(); if(!i.dataset.draftIgnore) saveCollaboratorFromCard(card); }));
+  if(window.ContributorFields) ContributorFields.bind(card.querySelector('[data-contributor-fields]') || card);
 
   if(prefill){
-    const names = ['legalName','stageName','role','address','phone','email','pro','ipi','publisherName','publisherIpi','writerShare','publisherShare','masterShare','typedSignatureName','signatureData'];
+    const names = ['legalName','stageName','role','address','phone','email','pro','ipi','publisherName','publisherIpi','proMode','ipiMode','publisherMode','proOther','writerShare','publisherShare','masterShare','typedSignatureName','signatureData'];
     names.forEach((name) => {
       const node = card.querySelector(`[name="${name}"]`);
       if(node && prefill[name] !== undefined){ node.value = prefill[name]; }
     });
+    if(window.ContributorFields) ContributorFields.hydrate(card, prefill);
     if(prefill.typedSignatureName){ preview.textContent = prefill.typedSignatureName; }
     if(prefill.signatureData){
       const hidden = card.querySelector('[name="signatureData"]');
@@ -684,10 +737,62 @@ function focusInvalidField(el){
   }, 80);
 }
 
+function firstInvalidPeopleField(){
+  const collectByInvite = collectByInviteEnabled();
+  const cards = Array.from(document.querySelectorAll('.contributor-card'));
+  if(cards.length < 2){
+    return document.querySelector('.contributor-card [name="email"]') || document.getElementById('add');
+  }
+  for(const card of cards){
+    if(window.ContributorFields) ContributorFields.sync(card);
+    const requiredNames = collectByInvite
+      ? ['email']
+      : ['legalName','role','email','proMode','ipiMode','publisherMode'];
+    for(const name of requiredNames){
+      const el = card.querySelector(`[name="${name}"]`);
+      if(!el || el.disabled) continue;
+      if(!String(el.value || '').trim() || (el.validity && !el.validity.valid)) return el;
+    }
+    if(!collectByInvite){
+      const proMode = String(card.querySelector('[name="proMode"]')?.value || '');
+      const ipiMode = String(card.querySelector('[name="ipiMode"]')?.value || '');
+      const publisherMode = String(card.querySelector('[name="publisherMode"]')?.value || '');
+      if(proMode === 'Other'){
+        const other = card.querySelector('[name="proOther"]');
+        if(other && !String(other.value || '').trim()) return other;
+      }
+      if(ipiMode === 'Entered'){
+        const ipi = card.querySelector('[name="ipi"]');
+        if(ipi && !String(ipi.value || '').trim()) return ipi;
+      }
+      if(publisherMode === 'Named'){
+        const publisher = card.querySelector('[name="publisherName"]');
+        if(publisher && !String(publisher.value || '').trim()) return publisher;
+      }
+    }
+    const shareNames = [];
+    if(includesComposition()) shareNames.push('writerShare','publisherShare');
+    if(includesMaster()) shareNames.push('masterShare');
+    for(const name of shareNames){
+      const el = card.querySelector(`[name="${name}"]`);
+      if(el && (!String(el.value || '').trim() || Number.isNaN(Number(el.value)))) return el;
+    }
+  }
+  return null;
+}
+
 function goStep(n){
-  if(String(n)==='3' && !totalsAreValid()){
-    alert('Cannot move to review until every selected rights total equals 100%.');
-    return;
+  if(String(n)==='3'){
+    const invalidPeople = firstInvalidPeopleField();
+    if(invalidPeople){
+      alert('Finish the required people-step fields before review. Phone and address can stay blank.');
+      focusInvalidField(invalidPeople);
+      return;
+    }
+    if(!totalsAreValid()){
+      alert('Cannot move to review until every selected rights total equals 100%.');
+      return;
+    }
   }
   document.querySelectorAll('.step-panel').forEach(p=> p.style.display = p.dataset.step==String(n) ? '' : 'none');
   document.querySelectorAll('.step-tab').forEach(b=> b.classList.toggle('active', b.dataset.stepBtn==String(n)));
@@ -730,6 +835,7 @@ if(todayInput && !todayInput.value){ todayInput.value = new Date().toISOString()
 document.querySelector('[name="songTitle"]').addEventListener('input', () => { renderReview(); saveDraft(); });
 
 document.getElementById('splitForm').addEventListener('submit', (event) => {
+  document.querySelectorAll('.contributor-card').forEach((card) => window.ContributorFields && ContributorFields.sync(card));
   if(!renderReview()){
     event.preventDefault();
     const invalidField = firstInvalidRequiredField();

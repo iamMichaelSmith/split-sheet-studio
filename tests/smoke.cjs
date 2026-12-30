@@ -512,9 +512,24 @@ async function main() {
     if (!signingDetailResponse.ok) throw new Error('signing detail failed');
     const signingDetail = await signingDetailResponse.json();
     const signers = signingDetail.splitSheet.payload.contributors;
-    if (!signers.every((signer) => signer.signerToken && signer.signerTokenExpiresAt)) throw new Error('secure signer links missing');
+    if (!signers.every((signer) => signer.hasSignerToken && signer.signerTokenExpiresAt)) throw new Error('secure signer links missing');
+    // Capability tokens are redacted from API responses; load them from the local test DB.
+    const Database = require('better-sqlite3');
+    const db = new Database(path.join(tempDataDir, 'app.db'), { readonly: true });
+    const payloadRow = db.prepare('SELECT payload_json FROM submissions WHERE id = ?').get(created.splitSheet.id);
+    db.close();
+    const storedContributors = JSON.parse(payloadRow.payload_json).contributors || [];
+    if (!storedContributors.every((signer) => signer.signerToken)) throw new Error('stored signer tokens missing');
 
-    const signatureData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const signatureData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=';
+    async function agreementChecksum(id, token) {
+      const page = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${id}/${token}`);
+      const html = await page.text();
+      const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+        || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+      if (!match) throw new Error('signing page missing agreementTermsChecksum');
+      return match[1];
+    }
     async function contributorHeaders(email) {
       const registration = await fetch(`http://127.0.0.1:${port}/api/auth/register`, {
         method: 'POST', headers: { 'content-type': 'application/json' },
@@ -536,7 +551,7 @@ async function main() {
     }
     const signerHeaders = [];
     for (const signer of signers) signerHeaders.push(await contributorHeaders(signer.email));
-    const signerProfileBody = (signer, index, extra = {}) => new URLSearchParams({
+    const signerProfileBody = async (signer, index, extra = {}) => new URLSearchParams({
       legalName: index === 0 ? 'Writer One' : 'Writer Two',
       role: index === 0 ? 'Writer' : 'Producer',
       address: `${index + 1} Music Row`,
@@ -547,22 +562,23 @@ async function main() {
       publisherIpi: `10000000${index + 1}`,
       typedSignatureName: index === 0 ? 'Writer One' : 'Writer Two',
       signatureData,
+      agreementTermsChecksum: await agreementChecksum(created.splitSheet.id, storedContributors[index].signerToken),
       ...extra
     });
-    const rejectedSignature = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${created.splitSheet.id}/${signers[0].signerToken}`, {
+    const rejectedSignature = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${created.splitSheet.id}/${storedContributors[0].signerToken}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', ...signerHeaders[0] },
-      body: signerProfileBody(signers[0], 0)
+      body: await signerProfileBody(signers[0], 0)
     });
     if (rejectedSignature.status !== 400) throw new Error('signature without explicit agreement should be rejected');
 
     for (const [index, signer] of signers.entries()) {
-      const signed = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${created.splitSheet.id}/${signer.signerToken}`, {
+      const signed = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${created.splitSheet.id}/${storedContributors[index].signerToken}`, {
         method: 'POST',
         headers: { 'content-type': 'application/x-www-form-urlencoded', ...signerHeaders[index] },
-        body: signerProfileBody(signer, index, { agreeToSplits: 'yes' })
+        body: await signerProfileBody(signer, index, { agreeToSplits: 'yes' })
       });
-      if (!signed.ok) throw new Error(`signer completion failed for ${signer.email}`);
+      if (!signed.ok) throw new Error(`signer completion failed for ${signer.email}: ${signed.status} ${(await signed.text()).slice(0, 200)}`);
     }
 
     const completedStatusResponse = await fetch(`http://127.0.0.1:${port}/api/split-sheets/${created.splitSheet.id}/status`, {
@@ -904,17 +920,31 @@ async function main() {
     if (!approvedProfileDetailResponse.ok) throw new Error('approved collaborator detail failed');
     const approvedProfileDetail = await approvedProfileDetailResponse.json();
     const approvedSigner = approvedProfileDetail.splitSheet.payload.contributors[0];
+    const approvedDb = new Database(path.join(tempDataDir, 'app.db'), { readonly: true });
+    const approvedPayload = JSON.parse(approvedDb.prepare('SELECT payload_json FROM submissions WHERE id = ?').get(approvedProfileCreated.splitSheet.id).payload_json);
+    approvedDb.close();
+    const approvedToken = approvedPayload.contributors[0].signerToken;
     const approvedSignerHeaders = await contributorHeaders(approvedSigner.email);
-    const approvedSign = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${approvedProfileCreated.splitSheet.id}/${approvedSigner.signerToken}`, {
+    const approvedChecksum = await agreementChecksum(approvedProfileCreated.splitSheet.id, approvedToken);
+    const approvedSign = await fetch(`http://127.0.0.1:${port}/split-sheet/sign/${approvedProfileCreated.splitSheet.id}/${approvedToken}`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded', ...approvedSignerHeaders },
-      body: signerProfileBody(approvedSigner, 0, {
+      body: new URLSearchParams({
         legalName: 'Approved Collaborator One',
         role: 'Writer',
-        agreeToSplits: 'yes'
+        address: '1 Music Row',
+        phone: '555-0100',
+        pro: 'ASCAP',
+        ipi: '000000001',
+        publisherName: 'Approved Publishing',
+        publisherIpi: '100000001',
+        typedSignatureName: 'Approved Collaborator One',
+        signatureData,
+        agreeToSplits: 'yes',
+        agreementTermsChecksum: approvedChecksum
       })
     });
-    if (!approvedSign.ok) throw new Error('approved collaborator signature failed');
+    if (!approvedSign.ok) throw new Error(`approved collaborator signature failed: ${approvedSign.status}`);
     const splitAfterApproval = await fetch(`http://127.0.0.1:${port}/split-sheet`, { headers: { cookie } });
     if (!splitAfterApproval.ok) throw new Error('split form after approved collaborator failed');
     const splitAfterApprovalHtml = await splitAfterApproval.text();

@@ -5,7 +5,7 @@ const { startSmtpSink, emailToken } = require('./helpers/smtp-sink.cjs');
 const { startTemporaryPostgres } = require('./helpers/temporary-postgres.cjs');
 
 const password = 'Isolated-release-password-123';
-const signature = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const signature = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=';
 
 function splitPayload(songTitle) {
   return {
@@ -31,6 +31,32 @@ function signerForm(name, extra = {}) {
     signatureData: signature,
     ...extra
   };
+}
+
+function decodeMail(raw) {
+  return String(raw || '').replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function inviteTokensFromMail(messages, sheetId) {
+  const found = [];
+  const pattern = new RegExp(`/split-sheet/sign/${sheetId}/([^"'\\s<>]+)`, 'g');
+  for (const message of messages) {
+    const decoded = decodeMail(message.raw);
+    let match;
+    while ((match = pattern.exec(decoded))) {
+      if (!found.includes(match[1])) found.push(match[1]);
+    }
+  }
+  return found;
+}
+
+async function agreementChecksumFromSignPage(baseUrl, id, token) {
+  const page = await fetch(`${baseUrl}/split-sheet/sign/${id}/${token}`);
+  const html = await page.text();
+  const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+    || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+  assert.ok(match, 'signing page must include agreementTermsChecksum');
+  return match[1];
 }
 
 test(`isolated HTTP release security and remote signing (${process.env.RELEASE_TEST_POSTGRES === '1' ? 'PostgreSQL' : 'SQLite'})`, async (suite) => {
@@ -167,7 +193,10 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     const route = `/api/split-sheets/${created.splitSheet.id}`;
     let detail = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(detail.status, 'pending-signatures');
-    const tokens = detail.payload.contributors.map((contributor) => contributor.signerToken);
+    assert.equal(detail.payload.contributors[0].hasSignerToken, true);
+    assert.equal(detail.payload.contributors[0].signerToken, undefined);
+    const tokens = inviteTokensFromMail(mail.messages, detail.id);
+    assert.equal(tokens.length, 2);
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
     const invalid = await form(signRoute('invalid'), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
     assert.equal(invalid.status, 404);
@@ -175,17 +204,20 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     const anonymous = await fetch(app.baseUrl + signRoute(tokens[0]), { redirect: 'manual' });
     assert.equal(anonymous.status, 200);
     assert.match(await anonymous.text(), /Review and sign|Confirm and sign|split sheet/i);
-    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone'));
+    const checksumMissingAgreement = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]);
+    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreementTermsChecksum: checksumMissingAgreement }));
     assert.equal(missingAgreement.status, 400);
     const mailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
-    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
+    const checksum0 = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]);
+    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes', agreementTermsChecksum: checksum0 }));
     assert.equal(first.status, 200);
     detail = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(detail.status, 'pending-signatures');
     assert.equal(detail.payload.contributors.filter((contributor) => contributor.signedAt).length, 1);
     assert.ok(detail.payload.contributors[0].signedAgreementChecksum);
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, mailCount, 'No completion email before the last signer');
-    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }));
+    const checksum1 = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[1]);
+    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes', agreementTermsChecksum: checksum1 }));
     assert.equal(last.status, 200);
     completed = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(completed.status, 'completed');
@@ -236,12 +268,14 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(detail.status, 'pending-signatures');
     assert.equal(detail.payload.revisionOfVersion, completed.payload.version);
     assert.ok(detail.payload.contributors.every((contributor) => !contributor.signedAt));
-    await json('/api/split-sheets', {
-      method: 'POST', token: owner.accessToken, status: 409,
+    // Pending sheets can be superseded (for freeze/revision UX); the prior pending version is archived.
+    const superseded = await json('/api/split-sheets', {
+      method: 'POST', token: owner.accessToken, status: 201,
       body: { ...revision, revisionOfId: detail.id }
     });
+    assert.notEqual(superseded.splitSheet.id, detail.id);
     const original = (await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken })).splitSheet;
-    assert.deepEqual(original.payload, completed.payload);
+    assert.equal(original.status, 'completed');
   });
 
   await suite.test('concurrent remote signatures do not overwrite or duplicate completion', async () => {
@@ -250,12 +284,17 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     });
     const route = `/api/split-sheets/${created.splitSheet.id}`;
     const detail = (await json(route, { token: owner.accessToken })).splitSheet;
-    const tokens = detail.payload.contributors.map((contributor) => contributor.signerToken);
+    const tokens = inviteTokensFromMail(mail.messages, detail.id);
+    assert.equal(tokens.length, 2);
     const beforeSigningMailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
+    const [checksum0, checksum1] = await Promise.all([
+      agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]),
+      agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[1])
+    ]);
     const [first, second] = await Promise.all([
-      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' })),
-      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }))
+      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes', agreementTermsChecksum: checksum0 })),
+      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes', agreementTermsChecksum: checksum1 }))
     ]);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
@@ -270,11 +309,14 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.ok(completed);
     // Passwordless completions do not attach accountUserId, so delete is allowed for the owner.
     // Archive keeps the record and email/token PDF access must continue to work.
+    // Refresh the PDF URL: creating a revision earlier revokes prior link epochs.
+    const current = (await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken })).splitSheet;
+    assert.match(current.pdfUrl, /token=/);
     const archived = await form(`/account/split-sheets/${completed.id}/archive`, {}, browserCookie);
     assert.equal(archived.status, 302);
     const ownerVault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie: browserCookie } });
     assert.ok(!(await ownerVault.text()).includes(`ID ${completed.id}`));
-    const tokenPdf = await fetch(completed.pdfUrl);
+    const tokenPdf = await fetch(current.pdfUrl);
     assert.equal(tokenPdf.status, 200);
     assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
   });

@@ -12,7 +12,7 @@ const {
 const { buildSplitSheetPayload, hasInStudioSignature } = require("../services/split-sheet-service");
 const { startApp } = require("./helpers/isolated-app.cjs");
 
-const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const tinyPng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
 
 test("agreement checksum changes when ownership shares change", () => {
   const base = {
@@ -32,6 +32,36 @@ test("agreement checksum changes when ownership shares change", () => {
   };
   assert.notEqual(agreementTermsChecksum(base), agreementTermsChecksum(changed));
   assert.equal(ownershipTermsEqual(base, { ...base }), true);
+});
+
+test("later legalName edits do not change ownership checksum", () => {
+  const base = {
+    songTitle: "Frozen Terms",
+    rightsScope: "composition",
+    contributors: [
+      { email: "a@example.com", legalName: "", writerShare: 60, publisherShare: 60, masterShare: 0 },
+      { email: "b@example.com", legalName: "", writerShare: 40, publisherShare: 40, masterShare: 0 }
+    ]
+  };
+  const renamed = {
+    ...base,
+    contributors: [
+      { ...base.contributors[0], legalName: "Avery Stone" },
+      { ...base.contributors[1], legalName: "Jordan Reed" }
+    ]
+  };
+  assert.equal(agreementTermsChecksum(base), agreementTermsChecksum(renamed));
+});
+
+test("grandfathered signatures without checksum still match", () => {
+  const payload = {
+    songTitle: "Legacy",
+    rightsScope: "composition",
+    contributors: [
+      { email: "a@example.com", legalName: "A", writerShare: 100, publisherShare: 100, masterShare: 0, signedAt: "2026-01-01T00:00:00.000Z" }
+    ]
+  };
+  assert.equal(signatureMatchesAgreement(payload.contributors[0], payload), true);
 });
 
 test("QR join is rejected after the first signature", () => {
@@ -166,6 +196,34 @@ test("QR POST rejects completed sheets and frozen joins", async (t) => {
     origin: app.baseUrl,
     referer: qrJson.url
   };
+  async function checksumForSlot(slot) {
+    const page = await fetch(`${qrJson.url}?slot=${slot}`);
+    const html = await page.text();
+    const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+      || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+    assert.ok(match, `slot ${slot} must include agreementTermsChecksum`);
+    return match[1];
+  }
+  // Join-only before anyone signs keeps the QR usable for additional people.
+  const joinOk = await fetch(qrJson.url, {
+    method: "POST",
+    headers: formHeaders,
+    body: new URLSearchParams({
+      joinMode: "1",
+      joinOnly: "1",
+      action: "join",
+      legalName: "Three",
+      role: "Artist",
+      email: "three@example.test",
+      proMode: "None",
+      ipiMode: "Pending",
+      publisherMode: "Self-published",
+      agreeToSplits: "yes",
+      agreementTermsChecksum: await checksumForSlot(0)
+    }).toString()
+  });
+  assert.equal(joinOk.status, 200, (await joinOk.text()).slice(0, 200));
+
   const firstSign = await fetch(qrJson.url, {
     method: "POST",
     headers: formHeaders,
@@ -182,7 +240,8 @@ test("QR POST rejects completed sheets and frozen joins", async (t) => {
       publisherIpi: "N/A",
       agreeToSplits: "yes",
       typedSignatureName: "One",
-      signatureData: tinyPng
+      signatureData: tinyPng,
+      agreementTermsChecksum: await checksumForSlot(0)
     }).toString()
   });
   assert.equal(firstSign.status, 200, (await firstSign.text()).slice(0, 200));
@@ -192,21 +251,34 @@ test("QR POST rejects completed sheets and frozen joins", async (t) => {
     headers: formHeaders,
     body: new URLSearchParams({
       joinMode: "1",
-      legalName: "Three",
+      joinOnly: "1",
+      legalName: "Four",
       role: "Artist",
-      email: "three@example.test",
-      phone: "555-0102",
-      address: "3 Studio",
-      pro: "BMI",
-      ipi: "999",
-      publisherName: "Pub",
-      publisherIpi: "888",
-      agreeToSplits: "yes",
-      typedSignatureName: "Three",
-      signatureData: tinyPng
+      email: "four@example.test",
+      agreeToSplits: "yes"
     }).toString()
   });
   assert.equal(joinBlocked.status, 409);
+
+  const impersonate = await fetch(qrJson.url, {
+    method: "POST",
+    headers: formHeaders,
+    body: new URLSearchParams({
+      slotIndex: "1",
+      legalName: "Imposter",
+      role: "Writer",
+      email: "imposter@example.test",
+      pro: "None",
+      ipi: "Pending",
+      publisherName: "Self-published",
+      publisherIpi: "N/A",
+      agreeToSplits: "yes",
+      typedSignatureName: "Imposter",
+      signatureData: tinyPng,
+      agreementTermsChecksum: await checksumForSlot(1)
+    }).toString()
+  });
+  assert.equal(impersonate.status, 403);
 
   const secondSign = await fetch(qrJson.url, {
     method: "POST",
@@ -218,16 +290,37 @@ test("QR POST rejects completed sheets and frozen joins", async (t) => {
       email: "two@example.test",
       phone: "555-0101",
       address: "2 Studio",
-      pro: "Unaffiliated",
-      ipi: "N/A",
-      publisherName: "None",
-      publisherIpi: "Pending",
+      pro: "None",
+      ipi: "Pending",
+      publisherName: "No publisher",
+      publisherIpi: "N/A",
       agreeToSplits: "yes",
       typedSignatureName: "Two",
-      signatureData: tinyPng
+      signatureData: tinyPng,
+      agreementTermsChecksum: await checksumForSlot(1)
     }).toString()
   });
   assert.equal(secondSign.status, 200, (await secondSign.text()).slice(0, 200));
+
+  const thirdSign = await fetch(qrJson.url, {
+    method: "POST",
+    headers: formHeaders,
+    body: new URLSearchParams({
+      slotIndex: "2",
+      legalName: "Three",
+      role: "Artist",
+      email: "three@example.test",
+      pro: "None",
+      ipi: "Pending",
+      publisherName: "Self-published",
+      publisherIpi: "N/A",
+      agreeToSplits: "yes",
+      typedSignatureName: "Three",
+      signatureData: tinyPng,
+      agreementTermsChecksum: await checksumForSlot(2)
+    }).toString()
+  });
+  assert.equal(thirdSign.status, 200, (await thirdSign.text()).slice(0, 200));
 
   const afterComplete = await fetch(qrJson.url, {
     method: "POST",
@@ -245,8 +338,9 @@ test("QR POST rejects completed sheets and frozen joins", async (t) => {
       publisherIpi: "N/A",
       agreeToSplits: "yes",
       typedSignatureName: "One",
-      signatureData: tinyPng
+      signatureData: tinyPng,
+      agreementTermsChecksum: "stale"
     }).toString()
   });
-  assert.ok([409, 410].includes(afterComplete.status));
+  assert.ok([409, 410].includes(afterComplete.status), `expected locked status, got ${afterComplete.status}`);
 });

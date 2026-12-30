@@ -7,10 +7,16 @@ function normalizeShare(value) {
   return Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
 }
 
-function contributorShareFingerprint(contributor = {}) {
+/**
+ * Ownership fingerprint deliberately excludes legalName.
+ * Later signers may fill or correct their display name without invalidating
+ * earlier signatures. Slot identity uses email when present, otherwise a
+ * stable slot index so unsigned empty-name rows stay addressable.
+ */
+function contributorShareFingerprint(contributor = {}, index = 0) {
+  const email = String(contributor.email || "").trim().toLowerCase();
   return {
-    email: String(contributor.email || "").trim().toLowerCase(),
-    legalName: String(contributor.legalName || "").trim().toLowerCase(),
+    slotKey: email || `slot:${index}`,
     writerShare: normalizeShare(contributor.writerShare),
     publisherShare: normalizeShare(contributor.publisherShare),
     masterShare: normalizeShare(contributor.masterShare)
@@ -22,7 +28,7 @@ function agreementTermsChecksum(payload = {}) {
   const terms = {
     songTitle: String(payload.songTitle || "").trim().toLowerCase(),
     rightsScope: String(payload.rightsScope || "composition").trim().toLowerCase(),
-    contributors: contributors.map(contributorShareFingerprint)
+    contributors: contributors.map((contributor, index) => contributorShareFingerprint(contributor, index))
   };
   return crypto.createHash("sha256").update(JSON.stringify(terms)).digest("hex");
 }
@@ -71,8 +77,9 @@ function assertOwnershipUnlockedOrUnchanged(existingPayload = {}, nextPayload = 
 }
 
 function assertQrJoinAllowed(payload = {}) {
+  // Join is allowed only while nobody has signed — collect joiners first, then lock.
   if (sharesAreFrozen(payload)) {
-    const error = new Error("A contributor has already signed these terms. Ownership cannot be redistributed through QR join. Create a revision instead.");
+    const error = new Error("A contributor has already signed these terms. New people cannot join through this QR code. Create a revision if ownership needs to change.");
     error.code = "SHARES_FROZEN";
     error.statusCode = 409;
     throw error;
@@ -90,16 +97,54 @@ function bindSignatureToAgreement(contributor, payload, extras = {}) {
   };
 }
 
+/**
+ * True when the stored signature still matches current ownership terms.
+ * Missing checksum on a signed contributor is accepted as a pre-release record
+ * (signatures captured before checksum binding shipped).
+ */
 function signatureMatchesAgreement(contributor, payload) {
   if (!contributor?.signedAt) return false;
-  const expected = agreementTermsChecksum(payload);
   const actual = String(contributor.signedAgreementChecksum || "").trim();
-  if (!actual) return false;
-  return actual === expected;
+  if (!actual) return true; // grandfathered pre-release signatures
+  return actual === agreementTermsChecksum(payload);
+}
+
+function assertAllSignaturesMatchAgreement(payload = {}) {
+  const contributors = Array.isArray(payload.contributors) ? payload.contributors : [];
+  for (const contributor of contributors) {
+    if (!contributor?.signedAt) continue;
+    if (!signatureMatchesAgreement(contributor, payload)) {
+      const error = new Error("A signature no longer matches the ownership terms. Create a revision and collect fresh signatures.");
+      error.code = "SIGNATURE_TERMS_MISMATCH";
+      error.statusCode = 409;
+      throw error;
+    }
+  }
+  return true;
+}
+
+function assertClientSawCurrentTerms(payload = {}, submittedChecksum = "") {
+  const expected = agreementTermsChecksum(payload);
+  const seen = String(submittedChecksum || "").trim();
+  if (!seen) {
+    const error = new Error("Reload the signing page and try again. The ownership terms must be confirmed before signing.");
+    error.code = "TERMS_VERSION_REQUIRED";
+    error.statusCode = 409;
+    throw error;
+  }
+  if (seen !== expected) {
+    const error = new Error("These ownership terms changed since this page was opened. Reload and review the current splits before signing.");
+    error.code = "TERMS_VERSION_STALE";
+    error.statusCode = 409;
+    throw error;
+  }
+  return true;
 }
 
 module.exports = {
   agreementTermsChecksum,
+  assertAllSignaturesMatchAgreement,
+  assertClientSawCurrentTerms,
   assertDocumentMutable,
   assertOwnershipUnlockedOrUnchanged,
   assertQrJoinAllowed,

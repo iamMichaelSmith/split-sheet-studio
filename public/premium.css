@@ -977,7 +977,7 @@ body.premium-site::before {
 .newsletter-fields { display: grid; grid-template-columns: .75fr 1.25fr; gap: 10px; }
 .newsletter-form input[type="email"], .newsletter-form input:not([type]) { width: 100%; min-height: 48px; padding: 0 14px; border: 1px solid rgba(243,189,130,.34); border-radius: 6px; background: #2c1d16; color: var(--bm-ivory); font: inherit; }
 .newsletter-consent { display: flex; align-items: flex-start; gap: 10px; margin: 16px 0 20px; color: var(--bm-taupe); font-size: 12px; line-height: 1.45; }
-.newsletter-consent input { margin-top: 3px; accent-color: var(--bm-marigold-deep); }
+.newsletter-consent input { width: 18px; height: 18px; min-height: 0; padding: 0; margin-top: 3px; accent-color: var(--bm-marigold-deep); flex: 0 0 auto; }
 .newsletter-consent a { color: var(--bm-marigold); }
 .newsletter-message { margin: 14px 0 0; color: #ffd19b !important; font-size: 12px; }
 .newsletter-message.success { color: var(--bm-green) !important; }

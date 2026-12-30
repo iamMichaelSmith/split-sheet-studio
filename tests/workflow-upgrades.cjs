@@ -234,6 +234,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     "base64"
   );
+  // Non-blank 16x16 PNG for signature validation (1x1 placeholders are rejected).
+  const signaturePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
   const brandingSave = await fetch(`${app.baseUrl}/api/account/branding/logo`, {
     method: "POST",
     headers: {
@@ -302,6 +304,14 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
     origin: app.baseUrl,
     referer: qrJson.url
   };
+  async function qrChecksum(slot) {
+    const page = await fetch(`${qrJson.url}?slot=${slot}`);
+    const html = await page.text();
+    const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+      || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+    assert.ok(match, `QR slot ${slot} must include agreementTermsChecksum`);
+    return match[1];
+  }
   const signResponse = await fetch(qrJson.url, {
     method: "POST",
     headers: formHeaders,
@@ -319,7 +329,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
       publisherIpi: "222",
       agreeToSplits: "yes",
       typedSignatureName: "Producer One",
-      signatureData: `data:image/png;base64,${tinyPng.toString("base64")}`
+      signatureData: signaturePng,
+      agreementTermsChecksum: await qrChecksum(0)
     }).toString()
   });
   const signHtml = await signResponse.text();
@@ -342,7 +353,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
       publisherIpi: "444",
       agreeToSplits: "yes",
       typedSignatureName: "Writer Two",
-      signatureData: `data:image/png;base64,${tinyPng.toString("base64")}`
+      signatureData: signaturePng,
+      agreementTermsChecksum: await qrChecksum(1)
     }).toString()
   });
   const signTwoHtml = await signTwo.text();

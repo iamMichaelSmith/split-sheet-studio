@@ -16,6 +16,8 @@
       loc.hash = "";
       loc.pathname = loc.pathname
         .replace(/^(\/split-sheet\/sign\/)[^/]+\/[^/]+/, "$1:id/:token")
+        .replace(/^(\/split-sheet\/qr\/)[^/]+\/[^/]+/, "$1:id/:token")
+        .replace(/^(\/split-sheet\/revise\/)[^/]+\/[^/]+/, "$1:id/:token")
         .replace(/^(\/downloads\/plugin\/)(?!latest$|mac\/)[^/]+$/, "$1:id")
         .replace(/^(\/email-preferences\/)[^/]+/, "$1:token")
         .replace(/^(\/reset-password|\/verify-email).*/, "$1");

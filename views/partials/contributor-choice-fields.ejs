@@ -1,0 +1,92 @@
+<%
+  const choiceValues = (typeof fieldValues !== 'undefined' && fieldValues) ? fieldValues : {};
+  const choiceRequired = typeof fieldsRequired === 'undefined' ? true : Boolean(fieldsRequired);
+  const choiceShowPublisher = typeof showPublisher === 'undefined' ? true : Boolean(showPublisher);
+  const choicePrefix = typeof fieldIdPrefix !== 'undefined' ? String(fieldIdPrefix) : 'contributor';
+  const proChoices = (typeof PRO_OPTIONS !== 'undefined' && Array.isArray(PRO_OPTIONS) && PRO_OPTIONS.length)
+    ? PRO_OPTIONS
+    : [
+        { value: "", label: "Select PRO", disabled: true },
+        { value: "None", label: "Not registered with a PRO", hint: "Performance Rights Organization (ASCAP, BMI, SESAC, etc.). Choose this if you have not joined one yet." },
+        { value: "ASCAP", label: "ASCAP" },
+        { value: "BMI", label: "BMI" },
+        { value: "SESAC", label: "SESAC" },
+        { value: "GMR", label: "GMR" },
+        { value: "Other", label: "Other / outside the U.S." }
+      ];
+  const ipiChoices = (typeof IPI_OPTIONS !== 'undefined' && Array.isArray(IPI_OPTIONS) && IPI_OPTIONS.length)
+    ? IPI_OPTIONS
+    : [
+        { value: "", label: "Select IPI status", disabled: true },
+        { value: "Pending", label: "IPI pending / not assigned yet", hint: "IPI/CAE is the number your PRO assigns. Use Pending until you have it." },
+        { value: "Entered", label: "I will enter my IPI number" }
+      ];
+  const publisherChoices = (typeof PUBLISHER_OPTIONS !== 'undefined' && Array.isArray(PUBLISHER_OPTIONS) && PUBLISHER_OPTIONS.length)
+    ? PUBLISHER_OPTIONS
+    : [
+        { value: "", label: "Select publisher status", disabled: true },
+        { value: "Self-published", label: "Self-published", hint: "You control your own publishing share." },
+        { value: "No publisher", label: "No publisher / not administering publishing yet" },
+        { value: "Named", label: "Named publisher (enter below)" }
+      ];
+  const currentPro = String(choiceValues.pro || "");
+  const currentIpi = String(choiceValues.ipi || "");
+  const currentPublisher = String(choiceValues.publisherName || "");
+  const currentPublisherIpi = String(choiceValues.publisherIpi || "");
+%>
+<div class="contributor-choice-fields" data-contributor-fields>
+  <div class="row">
+    <div>
+      <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-proMode">PRO</label>
+      <select id="<%= choicePrefix %>-proMode" name="proMode" <%= choiceRequired ? 'required' : '' %>>
+        <% proChoices.forEach(function(option){ %>
+          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+        <% }) %>
+      </select>
+      <p class="small field-hint">PRO means Performance Rights Organization, such as ASCAP, BMI, or SESAC. Choose “Not registered” if you have not joined one yet.</p>
+      <div data-choice-extra="proOther" hidden>
+        <label for="<%= choicePrefix %>-proOther">PRO name</label>
+        <input id="<%= choicePrefix %>-proOther" name="proOther" placeholder="Enter your PRO">
+      </div>
+      <input type="hidden" name="pro" value="<%= currentPro %>">
+    </div>
+    <div>
+      <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-ipiMode">IPI / CAE</label>
+      <select id="<%= choicePrefix %>-ipiMode" name="ipiMode" <%= choiceRequired ? 'required' : '' %>>
+        <% ipiChoices.forEach(function(option){ %>
+          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+        <% }) %>
+      </select>
+      <p class="small field-hint">IPI/CAE is the number your PRO assigns. Choose Pending if you do not have it yet.</p>
+      <div data-choice-extra="ipi" hidden>
+        <label for="<%= choicePrefix %>-ipi">IPI number</label>
+        <input id="<%= choicePrefix %>-ipi" name="ipi" value="<%= currentIpi %>" inputmode="numeric" placeholder="IPI / CAE number">
+      </div>
+    </div>
+  </div>
+  <% if (choiceShowPublisher) { %>
+    <div class="row">
+      <div>
+        <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-publisherMode">Publisher</label>
+        <select id="<%= choicePrefix %>-publisherMode" name="publisherMode" <%= choiceRequired ? 'required' : '' %>>
+          <% publisherChoices.forEach(function(option){ %>
+            <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+          <% }) %>
+        </select>
+        <p class="small field-hint">Self-published means you control your own publishing share. Choose a named publisher only if a company administers that share.</p>
+        <div data-choice-extra="publisherName" hidden>
+          <label for="<%= choicePrefix %>-publisherName">Publisher name</label>
+          <input id="<%= choicePrefix %>-publisherName" name="publisherName" value="<%= currentPublisher %>" placeholder="Publisher legal name">
+        </div>
+      </div>
+      <div data-choice-extra="publisherIpi">
+        <label for="<%= choicePrefix %>-publisherIpi">Publisher IPI <span class="field-optional">(optional)</span></label>
+        <input id="<%= choicePrefix %>-publisherIpi" name="publisherIpi" value="<%= currentPublisherIpi %>" placeholder="N/A if none">
+      </div>
+    </div>
+  <% } else { %>
+    <input type="hidden" name="publisherMode" value="<%= currentPublisher ? '' : 'No publisher' %>">
+    <input type="hidden" name="publisherName" value="<%= currentPublisher %>">
+    <input type="hidden" name="publisherIpi" value="<%= currentPublisherIpi %>">
+  <% } %>
+</div>

@@ -22,7 +22,8 @@
         <% if (billingNotice === "success") { %><p class="small"><b>Billing updated.</b> Your plan will refresh after Stripe confirms the subscription.</p><% } %>
         <% if (billingNotice === "cancelled") { %><p class="small">Checkout was cancelled. Your current plan is unchanged.</p><% } %>
       </div>
-      <form method="post" action="/logout"><button class="secondary-button" type="submit">Sign out</button></form>
+      <form method="post" action="/logout" id="logoutForm"><button class="secondary-button" type="submit">Sign out</button></form>
+      <%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#logoutForm' }) %>
     </div>
 
     <nav class="account-tabs" aria-label="Account sections">
@@ -116,6 +117,9 @@
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>
               <a href="<%= pdfDownloadPath(doc) %>">Download</a>
+              <% if (canManageSplitSheet(doc) && typeof revisionPathFor === 'function' && revisionPathFor(doc)) { %>
+                <a href="<%= revisionPathFor(doc) %>">Create a revision</a>
+              <% } %>
               <% if (canManageSplitSheet(doc)) { %>
               <form method="post" action="/account/split-sheets/<%= doc.id %>/archive" class="vault-inline-form" data-confirm="Archive this split sheet? It will be hidden from your main vault. Your monthly usage is unchanged.">
                 <button type="submit">Archive</button>
@@ -425,5 +429,6 @@
     </div>
     <% } %>
   </div>
+<%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#logoutForm' }) %>
 </body>
 </html>

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Scan to sign | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=3">
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -14,7 +14,7 @@
       <%- include('partials/app-logo') %>
       <span class="landing-kicker">Studio QR sign</span>
       <h1>Pick your spot and sign</h1>
-      <p>Scan-to-sign for <b><%= doc.payload.songTitle %></b>. Choose your pending contributor slot or join the session.</p>
+      <p>Scan-to-sign for <b><%= doc.payload.songTitle %></b>. Joining adds you as a new contributor only while nobody has signed. After the first signature, joins lock and each person signs their listed slot.</p>
     </div>
 
     <div class="card">
@@ -57,19 +57,26 @@
     </div>
 
     <div class="card">
-      <h2>Not listed?</h2>
+      <h2>Join or sign?</h2>
       <% if (typeof joinBlocked !== 'undefined' && joinBlocked) { %>
-        <p class="small">Ownership is frozen after the first signature. Ask the session host to create a revision if a new contributor needs to be added.</p>
+        <p class="small">Someone has already signed, so new people cannot join this QR session. If you are already listed, sign your slot above. If ownership needs to change, the session host must create a revision.</p>
+        <% if (typeof revisionUrl !== 'undefined' && revisionUrl) { %>
+          <p><a class="button-link" href="<%= revisionUrl %>">Request a revised split sheet</a></p>
+        <% } %>
       <% } else { %>
-        <p class="small">Join this session as a new contributor before anyone signs. Shares are auto-balanced evenly so ownership stays at 100%.</p>
-        <a class="button-link" href="/split-sheet/qr/<%= doc.id %>/<%= token %>?join=1">Join and sign</a>
+        <p class="small">If you are not listed yet, join now while nobody has signed. Joining adds you as a contributor and auto-balances shares to 100%. After the first signature, joins lock and people sign their listed slot.</p>
+        <a class="button-link" href="/split-sheet/qr/<%= doc.id %>/<%= token %>?join=1">Join this session</a>
       <% } %>
     </div>
 
     <% if (joinMode) { %>
       <form method="post" action="/split-sheet/qr/<%= doc.id %>/<%= token %>" class="card signer-form" id="joinForm">
         <input type="hidden" name="joinMode" value="1">
+        <input type="hidden" name="joinOnly" value="1">
+        <input type="hidden" name="action" value="join">
+        <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
         <h2>Join this session</h2>
+        <p class="small">Joining adds you to the roster and rebalances shares while nobody has signed yet. Sign your slot afterward from the list above. Phone and address are optional.</p>
         <div class="row">
           <div><label>Legal name</label><input name="legalName" required autocomplete="name"></div>
           <div><label>Stage name</label><input name="stageName" autocomplete="nickname"></div>
@@ -79,47 +86,21 @@
           <div><label>Email</label><input type="email" name="email" required autocomplete="email"></div>
         </div>
         <div class="row">
-          <div><label>Phone</label><input name="phone" required autocomplete="tel"></div>
-          <div><label>PRO</label><input name="pro" required placeholder="ASCAP / BMI / SESAC"></div>
+          <div><label>Phone <span class="field-optional">(optional)</span></label><input name="phone" autocomplete="tel"></div>
+          <div><label>Address <span class="field-optional">(optional)</span></label><input name="address" autocomplete="street-address"></div>
         </div>
-        <label>Address</label>
-        <input name="address" required autocomplete="street-address">
-        <div class="row">
-          <div><label>IPI number</label><input name="ipi" required inputmode="numeric"></div>
-          <div><label>Publisher name</label><input name="publisherName" <%= doc.payload.rightsScope === 'master' ? '' : 'required' %>></div>
-        </div>
-        <div class="row">
-          <div><label>Publisher IPI</label><input name="publisherIpi" <%= doc.payload.rightsScope === 'master' ? '' : 'required' %>></div>
-          <div></div>
-        </div>
+        <%- include('partials/contributor-choice-fields', { fieldValues: {}, fieldsRequired: true, showPublisher: doc.payload.rightsScope !== 'master', fieldIdPrefix: 'qr-join' }) %>
         <label class="agreement-check">
           <input type="checkbox" name="agreeToSplits" value="yes" required>
-          <span>I agree to join this split with even ownership shares across all contributors.</span>
+          <span>I agree to join this split with even ownership shares across all contributors. I will review and sign my slot next.</span>
         </label>
-        <label>Type your full legal name</label>
-        <input name="typedSignatureName" required autocomplete="name">
-        <h3>Draw your signature</h3>
-        <div class="sig-wrap signer-canvas"><canvas id="sig" class="sig"></canvas><span class="sig-hint" id="sig-hint">Draw signature here</span></div>
-        <input type="hidden" id="signatureData" name="signatureData">
-        <div class="inline-actions"><button type="button" id="clearSig" class="secondary-button">Clear signature</button></div>
-        <button type="submit">Join and sign</button>
+        <button type="submit">Join session (sign next)</button>
       </form>
-      <script nonce="<%= cspNonce %>" src="/vendor/signature_pad/signature_pad.umd.min.js"></script>
+      <script nonce="<%= cspNonce %>" src="/js/contributor-fields.js"></script>
       <script nonce="<%= cspNonce %>">
-        const canvas=document.getElementById('sig');
-        const input=document.getElementById('signatureData');
-        const hint=document.getElementById('sig-hint');
+        if (window.ContributorFields) ContributorFields.bindAll();
         const form=document.getElementById('joinForm');
-        if (typeof SignaturePad !== 'undefined') {
-          const pad=new SignaturePad(canvas,{backgroundColor:'rgb(255,255,255)'});
-          const resize=()=>{const ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=canvas.offsetWidth*ratio;canvas.height=canvas.offsetHeight*ratio;canvas.getContext('2d').scale(ratio,ratio);};
-          const sync=()=>{const has=!pad.isEmpty();input.value=has?pad.toDataURL():'';hint.style.display=has?'none':'block';};
-          resize();window.addEventListener('resize',resize);
-          canvas.addEventListener('mouseup',sync);canvas.addEventListener('touchend',sync);canvas.addEventListener('pointerup',sync);
-          document.getElementById('clearSig').addEventListener('click',()=>{pad.clear();sync();});
-          form.addEventListener('submit',(event)=>{sync();if(!input.value){event.preventDefault();alert('Please draw your signature before submitting.');}});
-          sync();
-        }
+        form.addEventListener('submit',()=>{if(window.ContributorFields) ContributorFields.syncAll();});
       </script>
     <% } %>
   </div>

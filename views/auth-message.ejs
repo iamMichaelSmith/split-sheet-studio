@@ -28,6 +28,9 @@
       <% if (typeof supportEmail === "string" && supportEmail) { %>
         <p class="small">Need help? <a href="mailto:<%= supportEmail %>"><%= supportEmail %></a></p>
       <% } %>
+      <% if (typeof extraHtml === "string" && extraHtml) { %>
+        <%- extraHtml %>
+      <% } %>
     </div>
   </div>
 </body>

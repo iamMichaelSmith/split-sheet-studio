@@ -1,4 +1,5 @@
 const { agreementTermsChecksum } = require("./agreement-integrity");
+const { applyContributorFieldChoices } = require("./contributor-fields");
 
 class SplitSheetValidationError extends Error {
   constructor(message, details = {}) {
@@ -42,6 +43,17 @@ function includesMasterRights(rightsScope) {
 }
 
 function normalizeContributor(raw = {}) {
+  let choices = {
+    pro: String(raw.pro || "").trim(),
+    ipi: String(raw.ipi || "").trim(),
+    publisherName: String(raw.publisherName || "").trim(),
+    publisherIpi: String(raw.publisherIpi || "").trim()
+  };
+  try {
+    choices = applyContributorFieldChoices(raw);
+  } catch {
+    // Keep raw values when choice modes are incomplete (drafts / partial API payloads).
+  }
   return {
     legalName: String(raw.legalName || "").trim(),
     stageName: String(raw.stageName || "").trim(),
@@ -49,10 +61,10 @@ function normalizeContributor(raw = {}) {
     address: String(raw.address || "").trim(),
     phone: String(raw.phone || "").trim(),
     email: String(raw.email || "").trim(),
-    pro: String(raw.pro || "").trim(),
-    ipi: String(raw.ipi || "").trim(),
-    publisherName: String(raw.publisherName || "").trim(),
-    publisherIpi: String(raw.publisherIpi || "").trim(),
+    pro: choices.pro,
+    ipi: choices.ipi,
+    publisherName: choices.publisherName,
+    publisherIpi: choices.publisherIpi,
     writerShare: normalizeNumber(raw.writerShare),
     publisherShare: normalizeNumber(raw.publisherShare),
     masterShare: normalizeNumber(raw.masterShare),
@@ -141,10 +153,14 @@ function hasEmail(value) {
 }
 
 function hasInStudioSignature(contributor = {}) {
-  return Boolean(
-    String(contributor.typedSignatureName || "").trim()
-    && String(contributor.signatureData || "").startsWith("data:image/")
-  );
+  if (!String(contributor.typedSignatureName || "").trim()) return false;
+  try {
+    const { validateSignatureImage } = require("./signature-image");
+    validateSignatureImage(contributor.signatureData);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function parseContributors(input) {
@@ -372,12 +388,39 @@ function summarizeSplitSheet(doc, baseUrl) {
   };
 }
 
-function detailSplitSheet(doc, baseUrl) {
+function redactContributorSecrets(contributor = {}) {
+  const {
+    signerToken,
+    signatureData,
+    signerIp,
+    signerUserAgent,
+    ...safe
+  } = contributor;
+  return {
+    ...safe,
+    // Presence flags only — never return raw capability tokens to API clients.
+    hasSignerToken: Boolean(signerToken),
+    hasSignatureImage: Boolean(signatureData)
+  };
+}
+
+function detailSplitSheet(doc, baseUrl, { includeSecrets = false } = {}) {
+  const payload = { ...(doc.payload || {}) };
+  if (!includeSecrets) {
+    delete payload.pdfAccessToken;
+    // sessionSignToken stays on the dedicated /qr endpoint; do not leak via detail JSON.
+    delete payload.sessionSignToken;
+    // revisionToken is returned to authorized owners so vault/API clients can open revise links.
+    // Invitee capability tokens remain redacted below.
+    if (Array.isArray(payload.contributors)) {
+      payload.contributors = payload.contributors.map(redactContributorSecrets);
+    }
+  }
   return {
     ...summarizeSplitSheet(doc, baseUrl),
     ownerUserId: doc.ownerUserId || null,
     ownerEmail: doc.ownerEmail || null,
-    payload: doc.payload || {}
+    payload
   };
 }
 

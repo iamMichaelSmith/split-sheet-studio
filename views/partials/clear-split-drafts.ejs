@@ -1,0 +1,17 @@
+<script nonce="<%= cspNonce %>">
+(function () {
+  function clearSplitSheetDrafts() {
+    try {
+      Object.keys(localStorage).forEach(function (key) {
+        if (key.indexOf('splitSheetDraft.v2.') === 0) localStorage.removeItem(key);
+      });
+    } catch (e) {}
+  }
+  window.clearSplitSheetDrafts = clearSplitSheetDrafts;
+  var form = document.querySelector(<%- JSON.stringify(typeof clearDraftsFormSelector === 'string' ? clearDraftsFormSelector : 'form') %>);
+  if (form) form.addEventListener('submit', clearSplitSheetDrafts);
+  <% if (typeof clearDraftsOnLoad !== 'undefined' && clearDraftsOnLoad) { %>
+  clearSplitSheetDrafts();
+  <% } %>
+})();
+</script>
