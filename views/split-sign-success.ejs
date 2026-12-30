@@ -17,8 +17,6 @@
       <p><b>Contributor:</b> <%= signer.legalName || signer.email %><%= signer.role ? ` (${signer.role})` : '' %></p>
       <p><b>Status:</b> <%= everyoneSigned ? 'Completed' : 'Pending remaining signer(s)' %></p>
       <p><%= message %></p>
-      <p>Your split sheet is saved in your account. The completed packet will be available here and in your vault after everyone signs.</p>
-      <p><a href="/account?tab=vault">Open your Split Sheet Vault</a></p>
       <% if (everyoneSigned) { %>
         <% if (emailResult && emailResult.ok) { %>
           <p class="banner"><b>Delivery confirmed:</b> the completed packet was accepted by the email provider for every contributor.</p>
@@ -28,6 +26,12 @@
         <p><a href="<%= pdfDownloadPath(doc) %>">Download final packet</a></p>
       <% } else { %>
         <p>You can close this page. The completed copy will be emailed automatically after the remaining contributor signs.</p>
+      <% } %>
+      <% if (typeof showVaultSignupCta !== 'undefined' && showVaultSignupCta) { %>
+        <p class="banner"><b>Optional:</b> create a free account to keep this sheet in your vault later.</p>
+        <p><a class="button-link" href="<%= signupVaultUrl || '/signup?next=%2Faccount%3Ftab%3Dvault' %>">Create a free account</a></p>
+      <% } else { %>
+        <p><a href="/account?tab=vault">Open your Split Sheet Vault</a></p>
       <% } %>
     </div>
     <p><a href="/">Back to home</a></p>

@@ -1,3 +1,5 @@
+const { agreementTermsChecksum } = require("./agreement-integrity");
+
 class SplitSheetValidationError extends Error {
   constructor(message, details = {}) {
     super(message);
@@ -138,6 +140,13 @@ function hasEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
 }
 
+function hasInStudioSignature(contributor = {}) {
+  return Boolean(
+    String(contributor.typedSignatureName || "").trim()
+    && String(contributor.signatureData || "").startsWith("data:image/")
+  );
+}
+
 function parseContributors(input) {
   const contributorArray = parseContributorArrayInput(input);
   if (contributorArray) return contributorArray;
@@ -196,12 +205,18 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
   }
 
   if (!collectByInvite) {
-    const hasMissingLegalFields = contributors.some((contributor) =>
-      !contributor.typedSignatureName ||
-      !String(contributor.signatureData || "").startsWith("data:image/")
-    );
+    const hasMissingLegalFields = contributors.some((contributor) => !hasInStudioSignature(contributor));
     if (hasMissingLegalFields) {
       throw new SplitSheetValidationError("Each contributor must include typed signature name and drawn signature unless invite flow is enabled.", { field: "contributors" });
+    }
+  } else {
+    // Invite mode is per-contributor: keep any in-studio signatures already collected and
+    // only require remote signing for contributors who have not signed yet.
+    const unsignedWithoutEmail = contributors.filter((contributor) =>
+      !hasInStudioSignature(contributor) && !hasEmail(contributor.email)
+    );
+    if (unsignedWithoutEmail.length) {
+      throw new SplitSheetValidationError("Each remote invitee must include a valid email address.", { field: "contributors" });
     }
   }
 
@@ -239,28 +254,54 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
     completedAt: collectByInvite ? null : nowIso(),
     auditTrail: [{ type: "proposal-created", at: nowIso() }],
     version: await nextVersion(input.songTitle),
-    contributors: contributors.map((contributor) => ({
-      ...contributor,
-      signerToken: collectByInvite ? createSignerToken() : null,
-      signerTokenExpiresAt: collectByInvite ? (typeof signerLinkExpiresAt === "function" ? signerLinkExpiresAt() : null) : null,
-      inviteSentAt: null,
-      inviteEmailStatus: collectByInvite ? "pending" : "not-required",
-      inviteEmailReason: null,
-      inviteCount: 0,
-      reminderSentAt: null,
-      reminderCount: 0,
-      viewedAt: null,
-      agreementAcceptedAt: collectByInvite ? null : nowIso(),
-      agreementVersion: "remote-split-v1",
-      signedAt: collectByInvite ? null : nowIso()
-    }))
+    contributors: contributors.map((contributor) => {
+      const signedInStudio = hasInStudioSignature(contributor);
+      const needsRemoteInvite = collectByInvite && !signedInStudio;
+      const signedNow = !collectByInvite || signedInStudio;
+      return {
+        ...contributor,
+        signingMethod: signedInStudio ? "in_studio" : (needsRemoteInvite ? "invite" : "in_studio"),
+        signerToken: needsRemoteInvite ? createSignerToken() : null,
+        signerTokenExpiresAt: needsRemoteInvite
+          ? (typeof signerLinkExpiresAt === "function" ? signerLinkExpiresAt() : null)
+          : null,
+        inviteSentAt: null,
+        inviteEmailStatus: needsRemoteInvite ? "pending" : (signedInStudio && collectByInvite ? "not-required" : "not-required"),
+        inviteEmailReason: null,
+        inviteCount: 0,
+        reminderSentAt: null,
+        reminderCount: 0,
+        viewedAt: null,
+        agreementAcceptedAt: signedNow ? nowIso() : null,
+        agreementVersion: "remote-split-v1",
+        signedAt: signedNow ? nowIso() : null
+      };
+    })
   };
+
+  // Bind any in-studio signatures to the exact ownership terms that were submitted.
+  const termsChecksum = agreementTermsChecksum(payload);
+  payload.contributors = payload.contributors.map((contributor) => (
+    contributor.signedAt
+      ? { ...contributor, signedAgreementChecksum: termsChecksum }
+      : contributor
+  ));
+
+  // If invite mode ends with every contributor already signed in-studio, treat as complete.
+  const pendingInvitees = payload.contributors.filter((contributor) => !contributor.signedAt);
+  let effectiveCollectByInvite = collectByInvite;
+  if (collectByInvite && pendingInvitees.length === 0) {
+    effectiveCollectByInvite = false;
+    payload.collectSignaturesByInvite = false;
+    payload.allPartiesAgree = true;
+    payload.completedAt = nowIso();
+  }
 
   return {
     payload,
     contributors: payload.contributors,
     totals,
-    collectByInvite,
+    collectByInvite: effectiveCollectByInvite,
     recipientEmails
   };
 }
@@ -345,6 +386,7 @@ module.exports = {
   buildSplitSheetPayload,
   buildSplitSheetDraftPayload,
   detailSplitSheet,
+  hasInStudioSignature,
   includesCompositionRights,
   includesMasterRights,
   normalizeRightsScope,

@@ -292,13 +292,32 @@ test('GA4 tag loads on public and app pages and stays off when unset or on stagi
   const signUpLayer = pushPending(signUp);
   assert.equal(signUpLayer.dataLayer.some((entry) => entry[1] === 'sign_up' && entry[2].method === 'email'), true);
   assert.equal(JSON.stringify(signUp).includes('ga-signup@example.test'), false);
+  assert.match(toolHtml, /transport_type:\s*['"]beacon['"]|transport_type:\s*"beacon"/);
 
   const repeat = await fetch(app.baseUrl + '/split-sheet', { headers: { cookie } });
   assert.deepEqual(pendingEvents(await repeat.text()), []);
 
+  // Invited collaborator account creation must not fire the Ads goal event "sign_up".
+  const beforeInviteLogs = app.getOutput().length;
+  const inviteSignup = await fetch(app.baseUrl + '/signup', {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: app.baseUrl },
+    body: new URLSearchParams({
+      email: 'ga-invitee@example.test',
+      password,
+      displayName: 'GA Invitee',
+      next: '/split-sheet/sign/doc123/token456'
+    })
+  });
+  assert.ok([200, 303].includes(inviteSignup.status), await inviteSignup.text());
+  const inviteLogs = app.getOutput().slice(beforeInviteLogs);
+  assert.doesNotMatch(inviteLogs, /"event":"analytics_event","name":"sign_up"/);
+
   const plans = await fetch(app.baseUrl + '/account?tab=plans', { headers: { cookie } });
   const plansHtml = await plans.text();
   assert.equal(plans.status, 200);
+  assert.match(plansHtml, /Blak Marigold Pro Multimedia/);
   assert.match(plansHtml, /data-analytics-value="7\.00"/);
   assert.match(plansHtml, /data-analytics-value="70\.00"/);
   assert.match(plansHtml, /data-analytics-value="19\.00"/);

@@ -171,40 +171,21 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
     const invalid = await form(signRoute('invalid'), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
     assert.equal(invalid.status, 404);
+    // Passwordless invite links: anonymous reviewers can open and sign without creating an account.
     const anonymous = await fetch(app.baseUrl + signRoute(tokens[0]), { redirect: 'manual' });
-    assert.equal(anonymous.status, 302);
-    assert.equal(anonymous.headers.get('location'), `/signup?next=${encodeURIComponent(signRoute(tokens[0]))}`);
-    const anonymousPost = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
-    assert.equal(anonymousPost.status, 302);
-    for (const [index, contributor] of detail.payload.contributors.entries()) {
-      const next = signRoute(tokens[index]);
-      const signup = await fetch(app.baseUrl + `/signup?next=${encodeURIComponent(next)}`);
-      const signupHtml = await signup.text();
-      assert.match(signupHtml, /Create your free account/);
-      assert.ok(signupHtml.includes(contributor.email));
-      const signupResult = await form('/signup', { email: contributor.email, password, displayName: contributor.legalName, next });
-      assert.equal(signupResult.status, 200);
-      assert.ok((await signupResult.text()).includes('Verify your email to finish signing'));
-      const verificationToken = emailToken(mail.messages.at(-1), 'verify-email');
-      // Continue in a fresh browser session, as when the email opens another browser.
-      const verified = await fetch(app.baseUrl + `/verify-email?token=${verificationToken}&next=${encodeURIComponent(next)}`, { redirect: 'manual' });
-      assert.equal(verified.status, 303);
-      assert.equal(verified.headers.get('location'), next);
-      contributorCookies[index] = verified.headers.get('set-cookie').split(';')[0];
-      assert.equal((await login(contributor.email)).user.planKey, 'free');
-    }
-    const wrongAccount = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), browserCookie);
-    assert.equal(wrongAccount.status, 403);
-    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone'), contributorCookies[0]);
+    assert.equal(anonymous.status, 200);
+    assert.match(await anonymous.text(), /Review and sign|Confirm and sign|split sheet/i);
+    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone'));
     assert.equal(missingAgreement.status, 400);
     const mailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
-    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), contributorCookies[0]);
+    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
     assert.equal(first.status, 200);
     detail = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(detail.status, 'pending-signatures');
     assert.equal(detail.payload.contributors.filter((contributor) => contributor.signedAt).length, 1);
+    assert.ok(detail.payload.contributors[0].signedAgreementChecksum);
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, mailCount, 'No completion email before the last signer');
-    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }), contributorCookies[1]);
+    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }));
     assert.equal(last.status, 200);
     completed = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(completed.status, 'completed');
@@ -221,20 +202,14 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(tokenPdf.status, 200);
     assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
     const finalMailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
-    for (const cookie of [browserCookie, ...contributorCookies]) {
-      const vault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie } });
-      assert.equal(vault.status, 200);
-      const html = await vault.text();
-      assert.ok(html.includes('Midnight Signal'));
-      if (cookie !== browserCookie) assert.ok(!html.includes(`/account/split-sheets/${completed.id}/delete`));
-      const pdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie } });
-      assert.equal(pdf.status, 200);
-    }
-    for (const action of ['archive', 'delete']) {
-      const forbidden = await form(`/account/split-sheets/${completed.id}/${action}`, { confirmSongTitle: 'Midnight Signal' }, contributorCookies[0]);
-      assert.equal(forbidden.status, 403);
-    }
-    const replay = await form(signRoute(tokens[1]), signerForm('Changed Name', { agreeToSplits: 'yes' }), contributorCookies[1]);
+    const ownerVault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie: browserCookie } });
+    assert.equal(ownerVault.status, 200);
+    assert.ok((await ownerVault.text()).includes('Midnight Signal'));
+    const ownerPdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie: browserCookie } });
+    assert.equal(ownerPdf.status, 200);
+    // Passwordless invitees receive the final PDF by email/token; account vault is optional.
+    assert.ok(completed.pdfUrl.includes('token='));
+    const replay = await form(signRoute(tokens[1]), signerForm('Changed Name', { agreeToSplits: 'yes' }));
     assert.equal(replay.status, 200);
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, finalMailCount);
     const after = (await json(route, { token: owner.accessToken })).splitSheet;
@@ -279,8 +254,8 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     const beforeSigningMailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
     const [first, second] = await Promise.all([
-      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), contributorCookies[0]),
-      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }), contributorCookies[1])
+      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' })),
+      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }))
     ]);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
@@ -291,24 +266,17 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, beforeSigningMailCount + 1);
   });
 
-  await suite.test('shared sheets preserve free allowance and remain available when creator archives', async () => {
-    for (const cookie of contributorCookies) {
-      const usage = await fetch(app.baseUrl + '/api/account/usage', { headers: { cookie, origin: app.baseUrl } });
-      assert.equal(usage.status, 200);
-      assert.equal((await usage.json()).usage.used, 0);
-    }
-    const deleted = await form(`/account/split-sheets/${completed.id}/delete`, { confirmSongTitle: 'Midnight Signal' }, browserCookie);
-    assert.equal(deleted.status, 409);
+  await suite.test('completed sheets stay downloadable by token after creator archives', async () => {
+    assert.ok(completed);
+    // Passwordless completions do not attach accountUserId, so delete is allowed for the owner.
+    // Archive keeps the record and email/token PDF access must continue to work.
     const archived = await form(`/account/split-sheets/${completed.id}/archive`, {}, browserCookie);
     assert.equal(archived.status, 302);
     const ownerVault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie: browserCookie } });
     assert.ok(!(await ownerVault.text()).includes(`ID ${completed.id}`));
-    for (const cookie of contributorCookies) {
-      const vault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie } });
-      assert.ok((await vault.text()).includes(`ID ${completed.id}`));
-      const pdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie } });
-      assert.equal(pdf.status, 200);
-    }
+    const tokenPdf = await fetch(completed.pdfUrl);
+    assert.equal(tokenPdf.status, 200);
+    assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
   });
 
   await suite.test('password reset revokes browser, access and refresh sessions', async () => {

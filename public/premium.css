@@ -124,6 +124,7 @@ body.premium-site {
 }
 .hero-copy h1 span, .store-hero h1 span, .journal-hero h1 span { color: var(--bm-taupe); font-weight: 400; }
 .hero-lede { max-width: 650px; color: var(--bm-sand); font-size: 19px; line-height: 1.65; margin-top: 28px; }
+.hero-free-offer { max-width: 46ch; margin: 14px 0 0; color: var(--bm-gold, #f5c24b); font-size: 15px; line-height: 1.5; font-weight: 600; }
 .hero-explainer-video { margin-top: 8px; max-width: 100%; }
 .hero-explainer-video h2 {
   margin: 0 0 14px;

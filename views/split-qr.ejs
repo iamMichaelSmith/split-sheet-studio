@@ -58,8 +58,12 @@
 
     <div class="card">
       <h2>Not listed?</h2>
-      <p class="small">Join this session as a new contributor. Shares are auto-balanced evenly so ownership stays at 100%.</p>
-      <a class="button-link" href="/split-sheet/qr/<%= doc.id %>/<%= token %>?join=1">Join and sign</a>
+      <% if (typeof joinBlocked !== 'undefined' && joinBlocked) { %>
+        <p class="small">Ownership is frozen after the first signature. Ask the session host to create a revision if a new contributor needs to be added.</p>
+      <% } else { %>
+        <p class="small">Join this session as a new contributor before anyone signs. Shares are auto-balanced evenly so ownership stays at 100%.</p>
+        <a class="button-link" href="/split-sheet/qr/<%= doc.id %>/<%= token %>?join=1">Join and sign</a>
+      <% } %>
     </div>
 
     <% if (joinMode) { %>

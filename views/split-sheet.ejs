@@ -1,4 +1,4 @@
-<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Split Sheet Studio</title><link rel="stylesheet" href="/style.css?v=2"><%- include('partials/analytics') %><%- include('partials/site-icons') %></head><body><div class="wrap split-workflow-wrap"><div class="timeline-top"><div><%- include('partials/app-logo') %><div class="stat-label">New split sheet</div><h1>Document the session</h1><p class="small">Add the song, confirm contributors, then send signature links. Drafts autosave in this browser while you work.</p></div><div class="small"><% if (typeof user !== 'undefined' && user) { %>Signed in as <b><%= user.displayName %></b><br><a href="/account">Back to account</a><% } %></div></div><% if (typeof usage !== 'undefined' && usage) { %><div class="card usage-card"><b><%= usage.plan.name %></b> plan · <%= usage.used %>/<%= usage.unlimited ? 'Unlimited' : usage.limit %> split sheets used in <%= usage.window.label %><% if (!usage.unlimited) { %> · <%= usage.remaining %> remaining<% } %></div><% } %><% if (error) { %><div class="card"><b><%= error %></b></div><% } %>
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Split Sheet Studio</title><link rel="stylesheet" href="/style.css?v=2"><%- include('partials/analytics') %><%- include('partials/site-icons') %></head><body><div class="wrap split-workflow-wrap"><div class="timeline-top"><div><%- include('partials/app-logo') %><div class="stat-label">New split sheet</div><h1>Document the session</h1><p class="small">Add the song, confirm contributors, then send signature links. Drafts autosave in this browser while you work.</p></div><div class="small"><% if (typeof user !== 'undefined' && user) { %>Signed in as <b><%= user.displayName %></b><br><a href="/account">Back to account</a><% } %></div></div><% if (typeof usage !== 'undefined' && usage) { %><div class="card usage-card"><b><%= usage.plan.name %></b> plan · <%= usage.used %>/<%= usage.unlimited ? 'Unlimited' : usage.limit %> split sheets used in <%= usage.window.label %><% if (!usage.unlimited) { %> · <%= usage.remaining %> remaining<% } %></div><% if (!usage.unlimited && !usage.canCreate) { %><div class="usage-limit-banner" role="status"><div><b>Free plan limit reached.</b> You have used all <%= usage.limit %> split sheets for <%= usage.window.label %>. Upgrade to send another sheet.</div><a class="button-link" href="/account?tab=plans">Upgrade plan</a></div><% } else if (!usage.unlimited && usage.remaining === 1) { %><div class="usage-limit-banner" role="status"><div><b>1 free split sheet left</b> this <%= usage.window.label %>. Upgrade anytime if you need more.</div><a class="button-link" href="/account?tab=plans">View plans</a></div><% } %><% } %><% if (error) { %><div class="card"><b><%= error %></b></div><% } %>
 
 <div class="card workflow-helper">
   <div>
@@ -29,8 +29,8 @@
   <section class="step-panel" data-step="1">
     <div class="card">
       <div class="row">
-        <div><label>Song title</label><input name="songTitle" required></div>
-        <div><label>Alternate title (optional)</label><input name="alternateTitle"></div>
+        <div><label class="label-required">Song title</label><input name="songTitle" required></div>
+        <div><label>Alternate title <span class="field-optional">(optional)</span></label><input name="alternateTitle"></div>
       </div>
       <div>
         <label>Rights covered by this split sheet</label>
@@ -42,14 +42,14 @@
         <p class="small">Choose master ownership only when this sheet is also dividing ownership of the sound recording.</p>
       </div>
       <div class="row">
-        <div><label>Date</label><input type="date" name="date" required></div>
-        <div><label>Session location</label><input name="sessionLocation" placeholder="Studio A / Remote"></div>
+        <div><label class="label-required">Date</label><input type="date" name="date" required></div>
+        <div><label>Session location <span class="field-optional">(optional)</span></label><input name="sessionLocation" placeholder="Studio A / Remote"></div>
       </div>
       <div class="row">
-        <div><label>ISWC (optional)</label><input name="iswc"></div>
-        <div><label>ISRC (optional)</label><input name="isrc"></div>
+        <div><label>ISWC <span class="field-optional">(optional admin field)</span></label><input name="iswc" placeholder="If known"></div>
+        <div><label>ISRC <span class="field-optional">(optional admin field)</span></label><input name="isrc" placeholder="If known"></div>
       </div>
-      <label>Notes (optional)</label><textarea name="notes" rows="3" placeholder="Any split/session context"></textarea>
+      <label>Notes <span class="field-optional">(optional)</span></label><textarea name="notes" rows="3" placeholder="Any split/session context"></textarea>
       <button type="button" class="next-step" data-next="2">Continue to people</button>
     </div>
   </section>
@@ -83,6 +83,7 @@
       </div>
       <p class="small" id="savedCollaboratorStatus">Approved collaborators will appear here after they sign.</p>
     </div>
+    <label class="shared-computer-control"><input type="checkbox" id="sharedComputerMode" data-draft-ignore="true"><span><b>Shared computer</b><br><span class="small">Do not keep draft details in this browser. Recommended on studio workstations.</span></span></label>
     <div class="row">
       <button type="button" class="next-step" data-next="3">Review and send</button>
       <button type="button" id="clearDraftBtn">Clear saved draft</button>
@@ -125,20 +126,39 @@
 <script nonce="<%= cspNonce %>" src="/js/split-presets.js"></script>
 <script nonce="<%= cspNonce %>">
 const DRAFT_KEY = 'splitSheetDraft.v2.' + <%- JSON.stringify(user.id).replace(/</g, '\\u003c') %> + '.' + <%- JSON.stringify(typeof revisionSource !== 'undefined' && revisionSource ? revisionSource.id : 'new').replace(/</g, '\\u003c') %>;
+const SHARED_COMPUTER_KEY = 'splitSheetSharedComputer.v1';
+const DRAFT_TTL_MS = 12 * 60 * 60 * 1000;
 let restoringDraft = true;
 const COLLABORATOR_FIELDS = ['legalName','stageName','role','address','phone','email','pro','ipi','publisherName','publisherIpi','typedSignatureName'];
 const INVITE_OPTIONAL_FIELDS = new Set(['legalName','role','address','phone','pro','ipi','publisherName','publisherIpi']);
+const DRAFT_EXCLUDED_FIELDS = new Set(['signatureData']);
 const pads = new Map();
 const SERVER_PREFILL = <%- JSON.stringify(typeof prefill !== 'undefined' ? prefill : null).replace(/</g, '\\u003c') %>;
 const APPROVED_COLLABORATORS_ENABLED = <%= approvedCollaborators && approvedCollaborators.enabled ? 'true' : 'false' %>;
 let approvedCollaborators = <%- JSON.stringify(approvedCollaborators && approvedCollaborators.profiles ? approvedCollaborators.profiles : []).replace(/</g, '\\u003c') %>;
 
+function sharedComputerEnabled(){
+  try { return localStorage.getItem(SHARED_COMPUTER_KEY) === '1'; } catch { return false; }
+}
+
+function setSharedComputer(enabled){
+  try {
+    if(enabled) localStorage.setItem(SHARED_COMPUTER_KEY, '1');
+    else localStorage.removeItem(SHARED_COMPUTER_KEY);
+  } catch {}
+  const toggle = document.getElementById('sharedComputerMode');
+  if(toggle) toggle.checked = Boolean(enabled);
+  if(enabled){
+    try { localStorage.removeItem(DRAFT_KEY); } catch {}
+  }
+}
+
 function saveDraft(){
-  if(restoringDraft) return;
+  if(restoringDraft || sharedComputerEnabled()) return;
   const read = (root, outsideCards = false) => Array.from(root.querySelectorAll('input, textarea, select'))
-    .filter(el => el.name && !el.dataset.draftIgnore && (!outsideCards || !el.closest('.contributor-card')))
+    .filter(el => el.name && !el.dataset.draftIgnore && !DRAFT_EXCLUDED_FIELDS.has(el.name) && (!outsideCards || !el.closest('.contributor-card')))
     .map(el => ({name:el.name, type:el.type, value:el.type === 'checkbox' ? el.checked : el.value}));
-  const payload = {version:2, fields:read(document.getElementById('splitForm'), true), contributors:Array.from(c.children).map(card=>read(card))};
+  const payload = {version:2, savedAt: Date.now(), fields:read(document.getElementById('splitForm'), true), contributors:Array.from(c.children).map(card=>read(card))};
   try { localStorage.setItem(DRAFT_KEY, JSON.stringify(payload)); } catch {
     document.getElementById('submitHint').textContent = 'Browser storage is unavailable. Keep this page open until your split sheet is sent.';
   }
@@ -146,10 +166,15 @@ function saveDraft(){
 
 function restoreDraft(){
   try {
+    if(sharedComputerEnabled()) return false;
     const raw = localStorage.getItem(DRAFT_KEY);
     if(!raw) return false;
     const payload = JSON.parse(raw);
     if(payload.version !== 2 || !Array.isArray(payload.contributors)) return false;
+    if(payload.savedAt && (Date.now() - Number(payload.savedAt) > DRAFT_TTL_MS)){
+      localStorage.removeItem(DRAFT_KEY);
+      return false;
+    }
     const restore = (root, entries, outsideCards = false) => {
       const fields = Array.from(root.querySelectorAll('input,textarea,select')).filter(el=>el.name && (!outsideCards || !el.closest('.contributor-card')));
       const used = new Set();
@@ -367,12 +392,13 @@ function add(prefill){
   c.insertAdjacentHTML('beforeend',`<details class="card contributor-card" open>
   <summary>Contributor #${i+1}</summary>
   <div class="collaborator-profile-row"><div><label>Saved collaborator</label><select class="collaborator-select" data-draft-ignore="true"><option value="">Select saved collaborator</option></select></div><p class="small">Search and one-click add from your saved roster.</p></div>
-  <div class="row"><div><label>Legal name</label><input name="legalName" required></div><div><label>Stage name</label><input name="stageName" placeholder="Optional artist name"></div></div>
-  <div class="row"><div><label>Role</label><input name="role" placeholder="artist / producer / writer" required></div><div><label>Phone</label><input name="phone" required></div></div>
-  <div class="row"><div><label>Address</label><input name="address" required></div><div><label>Email</label><input type="email" name="email" required></div></div>
-  <div class="row"><div><label>PRO</label><input name="pro" required></div><div><label>IPI #</label><input name="ipi" required></div></div>
-  <div class="row"><div><label>Publisher name</label><input name="publisherName" required></div><div><label>Publisher IPI #</label><input name="publisherIpi" required></div></div>
-  <div class="row"><div class="composition-field"><label>Writer share %</label><input type="number" step="0.01" name="writerShare" required></div><div class="composition-field"><label>Publisher share %</label><input type="number" step="0.01" name="publisherShare" required></div></div>
+  <p class="small contributor-required-note">Required now: legal name, role, email, phone, address, and ownership shares. For PRO / IPI / publisher you may enter None, Pending, N/A, Unaffiliated, or Self-published.</p>
+  <div class="row"><div><label class="label-required">Legal name</label><input name="legalName" required></div><div><label>Stage name <span class="field-optional">(optional)</span></label><input name="stageName" placeholder="Optional artist name"></div></div>
+  <div class="row"><div><label class="label-required">Role</label><input name="role" placeholder="artist / producer / writer" required></div><div><label class="label-required">Phone</label><input name="phone" required></div></div>
+  <div class="row"><div><label class="label-required">Address</label><input name="address" required></div><div><label class="label-required">Email</label><input type="email" name="email" required></div></div>
+  <div class="row"><div><label class="label-required">PRO</label><input name="pro" required placeholder="ASCAP / BMI / None / Unaffiliated"></div><div><label class="label-required">IPI #</label><input name="ipi" required placeholder="Pending / N/A"></div></div>
+  <div class="row"><div><label class="label-required">Publisher name</label><input name="publisherName" required placeholder="Self-published / None"></div><div><label class="label-required">Publisher IPI #</label><input name="publisherIpi" required placeholder="N/A / Pending"></div></div>
+  <div class="row"><div class="composition-field"><label class="label-required">Writer share %</label><input type="number" step="0.01" name="writerShare" required></div><div class="composition-field"><label class="label-required">Publisher share %</label><input type="number" step="0.01" name="publisherShare" required></div></div>
   <div class="row"><div class="master-field" style="display:none"><label>Master recording share %</label><input type="number" step="0.01" name="masterShare"></div><div></div></div>
   <div class="local-signature-fields">
     <div><label>Typed signature name</label><input name="typedSignatureName" id="typed${i}" placeholder="First Last"></div>
@@ -692,6 +718,11 @@ document.getElementById('savedCollaboratorManager').addEventListener('change', (
 document.getElementById('collaboratorRosterSearch').addEventListener('input', () => renderCollaboratorSelectors());
 document.getElementById('removeSavedCollaborator').addEventListener('click', () => removeSavedCollaborator(document.getElementById('savedCollaboratorManager').value));
 document.getElementById('keepOnlySavedCollaborator').addEventListener('click', () => keepOnlySavedCollaborator(document.getElementById('savedCollaboratorManager').value));
+const sharedToggle = document.getElementById('sharedComputerMode');
+if(sharedToggle){
+  sharedToggle.checked = sharedComputerEnabled();
+  sharedToggle.addEventListener('change', () => setSharedComputer(sharedToggle.checked));
+}
 
 const todayInput = document.querySelector('[name="date"]');
 if(todayInput && !todayInput.value){ todayInput.value = new Date().toISOString().slice(0,10); }
@@ -713,7 +744,7 @@ document.getElementById('splitForm').addEventListener('submit', (event) => {
     return;
   }
   saveCollaboratorsFromForm();
-  saveDraft();
+  try { localStorage.removeItem(DRAFT_KEY); } catch {}
 });
 
 if(!restoreDraft() && !applyServerPrefill(SERVER_PREFILL)) add();

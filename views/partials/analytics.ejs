@@ -34,7 +34,8 @@
             window.sessionStorage.setItem(storageKey, "1");
           } catch (e) {}
         }
-        gtag('event', item.name, params);
+        // Beacon transport survives redirects/navigation after signup/checkout success pages.
+        gtag('event', item.name, Object.assign({ transport_type: 'beacon' }, params));
         if (window.__SSS_ANALYTICS_DEBUG) console.log("[analytics]", item.name, params);
       });
     })();

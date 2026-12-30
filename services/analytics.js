@@ -24,6 +24,14 @@ function money(value) {
   return Math.round(amount * 100) / 100;
 }
 
+// Funnel events emitted server-side (via queueGaEvent) when GA_MEASUREMENT_ID is set.
+// Google Ads imports these exact GA4 names: sign_up, purchase, split_sheet_sent,
+// begin_checkout, plugin_download, contact.
+// - sign_up: acquisition only (email|google|apple). Invited collaborator account creation must not fire it.
+// - split_sheet_sent: contributor_count when invite flow sends a sheet
+// - begin_checkout, purchase: Stripe checkout
+// Client-side (public/analytics-events.js): plugin_download, contact, begin_checkout on pricing forms.
+
 function sanitizeGaEvent(name, params = {}) {
   const input = params && typeof params === "object" ? params : {};
   const out = {};
