@@ -7,6 +7,11 @@ ENV NODE_ENV=production
 ENV PORT=5050
 ENV HOST=0.0.0.0
 
+# Bake the git commit at build time so /health reports the real image contents
+# even when a stale APP_RELEASE_ID is still set in the runtime environment.
+ARG GIT_COMMIT=unknown
+ENV APP_BUILD_COMMIT=${GIT_COMMIT}
+
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates python3 make g++ \
   && rm -rf /var/lib/apt/lists/*

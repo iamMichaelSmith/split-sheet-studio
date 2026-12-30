@@ -86,12 +86,19 @@ async function main() {
 
     const health = await fetch(`http://127.0.0.1:${port}/health`);
     if (!health.ok) throw new Error('health failed');
+    const healthBody = await health.json();
+    if (!healthBody.release) throw new Error('health missing release');
+    if (!Object.prototype.hasOwnProperty.call(healthBody, 'commit')) throw new Error('health missing commit field');
 
     const ready = await fetch(`http://127.0.0.1:${port}/ready`);
     if (!ready.ok) throw new Error('ready failed');
+    const readyBody = await ready.json();
+    if (readyBody.release !== healthBody.release) throw new Error('ready release mismatch');
 
     const apiHealth = await fetch(`http://127.0.0.1:${port}/api/health`);
     if (!apiHealth.ok) throw new Error('api health failed');
+    const apiHealthBody = await apiHealth.json();
+    if (apiHealthBody.release !== healthBody.release) throw new Error('api health release mismatch');
 
     const home = await fetch(`http://127.0.0.1:${port}/`);
     if (!home.ok) throw new Error('home failed');

@@ -1,6 +1,9 @@
 ﻿services:
   split-sheet:
-    build: ../..
+    build:
+      context: ../..
+      args:
+        GIT_COMMIT: ${GIT_COMMIT:-unknown}
     container_name: split-sheet-studio-app
     restart: unless-stopped
     env_file:

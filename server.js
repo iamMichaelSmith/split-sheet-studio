@@ -97,6 +97,12 @@ const authDbPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : pat
 const pdfLogoMarkPath = path.join(__dirname, "public", "pdf-logo-mark.png");
 const cookieSecure = String(process.env.COOKIE_SECURE || "false") === "true";
 const productionRuntime = String(process.env.NODE_ENV || "").toLowerCase() === "production";
+const appBuildCommit = String(process.env.APP_BUILD_COMMIT || "").trim();
+const appReleaseId = String(process.env.APP_RELEASE_ID || "").trim();
+// Prefer the commit baked into the image so a stale APP_RELEASE_ID cannot misidentify the build.
+const appReleaseLabel = appBuildCommit && appBuildCommit !== "unknown"
+  ? appBuildCommit
+  : (appReleaseId || "development");
 const csrfProtectionEnabled = String(process.env.CSRF_PROTECTION_ENABLED || (productionRuntime ? "true" : "false")).toLowerCase() === "true";
 const cookieMaxAgeMs = 1000 * 60 * 60 * 8;
 const sessionTtlSeconds = Math.max(60, Math.floor(cookieMaxAgeMs / 1000));
@@ -3506,20 +3512,34 @@ async function runtimeReadiness() {
   const requiredChecks = productionRuntime ? Object.values(checks) : [checks.database, checks.sessionStore];
   return { ok: requiredChecks.every(Boolean), checks };
 }
-app.get("/health", (req, res) => res.json({ ok: true, at: nowIso(), release: process.env.APP_RELEASE_ID || 'development' }));
+app.get("/health", (req, res) => res.json({
+  ok: true,
+  at: nowIso(),
+  release: appReleaseLabel,
+  commit: appBuildCommit || null,
+  releaseId: appReleaseId || null
+}));
 app.get("/ready", async (req, res) => {
   const readiness = await runtimeReadiness();
   return res.status(readiness.ok ? 200 : 503).json({
     ...readiness,
     at: nowIso(),
     version: pluginVersionLabel,
+    release: appReleaseLabel,
+    commit: appBuildCommit || null,
     dbProvider: databaseService.provider,
     requireEmailVerification,
     stripeEnabled,
     baseUrl
   });
 });
-app.get("/api/health", (req, res) => res.json({ ok: true, at: nowIso(), api: "v1" }));
+app.get("/api/health", (req, res) => res.json({
+  ok: true,
+  at: nowIso(),
+  api: "v1",
+  release: appReleaseLabel,
+  commit: appBuildCommit || null
+}));
 app.get("/api/plugin/update", publicPageLimiter, (req, res) => {
   const currentVersion = String(req.query.currentVersion || "").trim();
   const latestVersion = pluginLatestVersionLabel;

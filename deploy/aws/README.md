@@ -100,11 +100,16 @@ SES setup uses:
 
 ## Typical deploy commands
 ```powershell
+$GitCommit = (git rev-parse HEAD).Trim()
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin 309014076408.dkr.ecr.us-east-1.amazonaws.com
-docker build -t splitsheetstudio-staging:latest .
-docker tag splitsheetstudio-staging:latest 309014076408.dkr.ecr.us-east-1.amazonaws.com/splitsheetstudio-staging:latest
+docker build --build-arg GIT_COMMIT=$GitCommit -t "splitsheetstudio-staging:$GitCommit" .
+docker tag "splitsheetstudio-staging:$GitCommit" 309014076408.dkr.ecr.us-east-1.amazonaws.com/splitsheetstudio-staging:latest
+docker tag "splitsheetstudio-staging:$GitCommit" "309014076408.dkr.ecr.us-east-1.amazonaws.com/splitsheetstudio-staging:$GitCommit"
 docker push 309014076408.dkr.ecr.us-east-1.amazonaws.com/splitsheetstudio-staging:latest
+docker push "309014076408.dkr.ecr.us-east-1.amazonaws.com/splitsheetstudio-staging:$GitCommit"
 ```
+
+After deploy, confirm `/health` reports the same `commit` as `$GitCommit`. A stale `APP_RELEASE_ID` env value is ignored when the image has a baked commit.
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\deploy\aws\render-task-definition.ps1 `

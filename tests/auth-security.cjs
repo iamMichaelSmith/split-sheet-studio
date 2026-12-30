@@ -269,15 +269,24 @@ test('production Stripe configuration requires a webhook signing secret', () => 
   }), /STRIPE_WEBHOOK_SECRET is required/);
 });
 
-test('production may use memory sessions without Redis', () => {
-  assert.doesNotThrow(() => validateProductionRuntime({
+test('production requires Redis sessions', () => {
+  assert.throws(() => validateProductionRuntime({
     environment: productionEnvironment({ REDIS_URL: '' }),
     baseUrl: 'https://app.example.test',
     dbProvider: 'postgres',
     sessionStoreMode: 'memory',
     cookieSecure: true,
     pdfStorageMode: 's3'
-  }));
+  }), /SESSION_STORE must be redis/);
+
+  assert.throws(() => validateProductionRuntime({
+    environment: productionEnvironment({ REDIS_URL: '' }),
+    baseUrl: 'https://app.example.test',
+    dbProvider: 'postgres',
+    sessionStoreMode: 'redis',
+    cookieSecure: true,
+    pdfStorageMode: 's3'
+  }), /REDIS_URL is required/);
 });
 
 test('production contact export token must be strong when configured', () => {
