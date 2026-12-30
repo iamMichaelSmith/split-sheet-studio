@@ -1,0 +1,32 @@
+<% if (typeof passportOffer !== 'undefined' && passportOffer && passportOffer.enabled) { %>
+  <% if (passportOffer.available) { %>
+    <section class="card passport-share-card">
+      <div class="stat-label">Your passport</div>
+      <h2>Share selected details for this session</h2>
+      <p class="small">Only the fields you check are copied into this unsigned invite. The studio cannot browse your passport. You still review splits and sign this agreement separately.</p>
+      <form method="post" action="/split-sheet/sign/<%= doc.id %>/<%= signer.signerToken %>/passport-share" class="passport-share-form">
+        <div class="passport-share-grid">
+          <% (passportOffer.shareableFields || []).forEach(function(key){ %>
+            <label class="passport-share-option">
+              <input type="checkbox" name="shareField" value="<%= key %>" checked>
+              <span>
+                <strong><%= (passportOffer.fieldLabels && passportOffer.fieldLabels[key]) || key %></strong>
+                <span class="small"><%= passportOffer.passport[key] %></span>
+              </span>
+            </label>
+          <% }) %>
+        </div>
+        <% if (!(passportOffer.shareableFields || []).length) { %>
+          <p class="small">Your passport has no shareable details yet. <a href="<%= passportOffer.manageUrl || '/account/passport' %>">Update passport</a></p>
+        <% } else { %>
+          <button type="submit">Apply selected passport details</button>
+          <a class="button-link button-link-secondary" href="<%= passportOffer.manageUrl || '/account/passport' %>">Edit passport</a>
+        <% } %>
+      </form>
+    </section>
+  <% } else if (passportOffer.reason === 'verify_email') { %>
+    <div class="card legal-note"><b>Passport locked.</b> <%= passportOffer.message %></div>
+  <% } else if (passportOffer.reason === 'no_passport') { %>
+    <div class="card legal-note"><b>No passport yet.</b> <%= passportOffer.message %> <a href="<%= passportOffer.manageUrl || '/account/passport' %>">Open passport</a></div>
+  <% } %>
+<% } %>

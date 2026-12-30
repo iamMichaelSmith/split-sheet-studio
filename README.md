@@ -340,6 +340,7 @@ Still pending before a polished commercial release:
 - [`docs/security.md`](./docs/security.md)
 - [`docs/ops.md`](./docs/ops.md)
 - [`docs/email-automation.md`](./docs/email-automation.md)
+- [`docs/artist-passports.md`](./docs/artist-passports.md) — optional Artist / Producer Passports (`PASSPORTS_ENABLED`)
 
 ## Summary
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Review and sign | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css?v=3">
+  <link rel="stylesheet" href="/style.css?v=5">
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -50,6 +50,8 @@
 
     <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
     <% if (success) { %><div class="card banner"><b><%= success %></b></div><% } %>
+
+    <%- include('partials/passport-share-offer') %>
 
     <form method="post" class="card signer-form" id="signerForm">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">

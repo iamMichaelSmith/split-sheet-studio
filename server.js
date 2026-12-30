@@ -25,6 +25,8 @@ const { createDatabaseService } = require("./services/database-service");
 const { createContactService } = require("./services/contact-service");
 const { createEmailJourneyService, journeyEmail, JOURNEYS } = require("./services/email-journey-service");
 const { createCollaboratorService } = require("./services/collaborator-service");
+const { createPassportService } = require("./services/passport-service");
+const { mountPassportRoutes, passportsEnabledFromEnv } = require("./services/passport-http");
 const { createBrandingService } = require("./services/branding-service");
 const {
   buildQrDataUrl,
@@ -173,6 +175,7 @@ const analyticsDebug = String(process.env.GA_DEBUG || "").toLowerCase() === "tru
 const contactExportToken = String(process.env.CONTACT_EXPORT_TOKEN || "").trim();
 const onboardingAutomationToken = String(process.env.ONBOARDING_AUTOMATION_TOKEN || "").trim();
 const emailJourneysEnabled = process.env.EMAIL_JOURNEYS_ENABLED === "true";
+const passportsEnabled = passportsEnabledFromEnv(process.env);
 const emailJourneyMode = process.env.EMAIL_JOURNEYS_MODE || "beta";
 const emailJourneyBetaRecipients = String(process.env.EMAIL_JOURNEY_BETA_RECIPIENTS || "").split(",").map(email => email.trim().toLowerCase()).filter(Boolean);
 const emailJourneyDayMinutes = emailJourneyMode === "beta" ? Math.max(1, Number(process.env.EMAIL_JOURNEY_DAY_MINUTES || 1440)) : 1440;
@@ -598,6 +601,10 @@ const collaboratorService = createCollaboratorService({
   db: databaseService.client,
   provider: databaseService.provider
 });
+const passportService = createPassportService({
+  db: databaseService.client,
+  provider: databaseService.provider
+});
 const brandingService = createBrandingService({
   dataDir,
   authService
@@ -847,6 +854,8 @@ function signerSuccessRenderModel(req, overrides = {}) {
     showVaultSignupCta: !req.webUser?.id,
     signupVaultUrl: `/signup?next=${vaultNext}`,
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    passportsEnabled,
+    webUser: req.webUser || null,
     ...overrides
   };
 }
@@ -3186,9 +3195,28 @@ app.use(attachWebUser);
 app.use((req, res, next) => {
   res.locals.pdfDownloadPath = pdfDownloadPath;
   res.locals.pdfViewPath = pdfViewPath;
+  res.locals.passportsEnabled = passportsEnabled;
   res.locals.signupNext = defaultPostAuthPath(req.body?.next || req.query.next || req.session.signupNext, "/split-sheet");
   if(req.path === '/signup' && req.query.next) req.session.signupNext=res.locals.signupNext;
   next();
+});
+
+const passportHttp = mountPassportRoutes(app, {
+  passportService,
+  enabled: passportsEnabled,
+  requireWebAuth,
+  requireApiAuth,
+  ensureAppHost,
+  updateSubmissionWithRetry,
+  loadSubmission,
+  isPast,
+  agreementTermsChecksum,
+  splitSignerTimeline,
+  requireEmailVerification,
+  rateLimiters: {
+    view: signerViewLimiter,
+    submit: signerSubmitLimiter
+  }
 });
 
 app.get("/robots.txt", (req, res) => {
@@ -4993,14 +5021,22 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
       debugLink: null
     });
   }
+  const passportOffer = await passportHttp.passportOfferForSigner({
+    webUser: req.webUser,
+    signer
+  });
+  const passportShared = String(req.query.passport || "") === "shared";
   res.render("split-sign", {
     doc,
     signer,
     timeline: splitSignerTimeline(doc),
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    passportOffer,
     error: null,
-    success: null
+    success: passportShared
+      ? "Selected passport details were applied for this session. Review them below, then sign this agreement."
+      : null
   });
 });
 

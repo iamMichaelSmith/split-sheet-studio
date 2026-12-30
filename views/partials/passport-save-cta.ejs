@@ -1,0 +1,21 @@
+<% if (typeof passportsEnabled !== 'undefined' && passportsEnabled) { %>
+  <div class="card passport-save-cta">
+    <div class="stat-label">Reusable next time</div>
+    <h2>Save these details to your passport?</h2>
+    <p class="small">Keep legal name, PRO, IPI, and publisher info private until you approve sharing them on a future invite. Signatures stay on this sheet.</p>
+    <% if (typeof webUser !== 'undefined' && webUser && webUser.id) { %>
+      <form method="post" action="/account/passport/save-from-signature">
+        <input type="hidden" name="submissionId" value="<%= doc.id %>">
+        <input type="hidden" name="signerToken" value="<%= signer.signerToken %>">
+        <button type="submit">Save to my passport</button>
+        <a class="button-link button-link-secondary" href="/account/passport">Manage passport</a>
+      </form>
+    <% } else { %>
+      <p class="small">Create or sign in with this invite email (verified) to store a passport.</p>
+      <p>
+        <a class="button-link" href="/signup?next=<%= encodeURIComponent('/account/passport') %>">Create free account</a>
+        <a class="button-link button-link-secondary" href="/login?next=<%= encodeURIComponent('/account/passport') %>">Sign in</a>
+      </p>
+    <% } %>
+  </div>
+<% } %>
