@@ -61,7 +61,7 @@ function softwareApplicationNode() {
     url: SITE,
     applicationCategory: "BusinessApplication",
     operatingSystem: "Web, Windows 10, Windows 11",
-    description: "Music split sheet software for the web and, on paid plans, Windows. Record composition and master shares, require totals of 100 percent, collect signatures in the room or by secure email link, and deliver one final PDF.",
+    description: "Music split sheet software for the web and, on paid plans, Windows. Record composition shares and, in the web app, master shares. Require totals of 100 percent, collect signatures in the room or by secure email link, and deliver one final PDF.",
     publisher: { "@id": ORGANIZATION_ID },
     brand: { "@type": "Brand", name: "Blak Marigold Studio" },
     offers: {
@@ -75,7 +75,7 @@ function softwareApplicationNode() {
       description: "Monthly launch prices. Free is $0 for 3 website split sheets sent per month. Creator is $7 per month or $70 per year. Studio is $19 per month or $190 per year. The high price is the monthly Studio price."
     },
     featureList: [
-      "Writer, publisher, and master share totals checked at 100 percent",
+      "Writer and publisher share totals checked at 100 percent, plus master share totals in the web app",
       "Signatures in the room or by secure email link",
       "Final PDF for every signer",
       "Free web plan with 3 split sheets sent per month",
@@ -149,7 +149,7 @@ function faqGridHtml(faqs) {
 const homeFaqs = [
   {
     question: "What does Split Sheet Studio do?",
-    answer: "Split Sheet Studio is a web app for writing down who owns a song. On Creator and Studio plans it is also a Windows VST3 plugin and a standalone Windows app. You add the song, enter writer, publisher, and master shares, collect signatures in the room or by a secure email link, and everyone receives the same final PDF."
+    answer: "Split Sheet Studio is a web app for writing down who owns a song. On Creator and Studio plans it is also a Windows VST3 plugin and a standalone Windows app. You add the song, enter writer and publisher shares, plus master shares in the web app, collect signatures in the room or by a secure email link, and everyone receives the same final PDF."
   },
   {
     question: "Is there a free plan?",
