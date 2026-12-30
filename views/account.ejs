@@ -113,10 +113,18 @@
               <div class="stat-label">Song name</div>
               <b><%= songName %></b>
               <div class="small"><%= doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status %> · <%= doc.createdAt %> · ID <%= doc.id %></div>
+              <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+                <div class="small"><%= doc.payload.revisionAuthorityNote %></div>
+              <% } %>
             </div>
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>
               <a href="<%= pdfDownloadPath(doc) %>">Download</a>
+              <% if (canManageSplitSheet(doc) && doc.payload && doc.payload.activeRevisionId && doc.status === 'completed') { %>
+                <form method="post" action="/account/split-sheets/<%= doc.id %>/abandon-revision" class="vault-inline-form" data-confirm="Abandon the in-progress revision and keep this completed agreement authoritative?">
+                  <button type="submit">Abandon revision</button>
+                </form>
+              <% } %>
               <% if (canManageSplitSheet(doc) && typeof revisionPathFor === 'function' && revisionPathFor(doc)) { %>
                 <a href="<%= revisionPathFor(doc) %>">Create a revision</a>
               <% } %>

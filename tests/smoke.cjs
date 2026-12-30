@@ -51,6 +51,8 @@ async function main() {
   const tempDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'split-sheet-studio-'));
   const accountEmail = 'smoke@example.com';
   const accountPass = 'smoke-pass-123';
+  const smokeCommit = process.env.APP_BUILD_COMMIT
+    || require('node:child_process').execSync('git rev-parse HEAD', { encoding: 'utf8' }).trim();
   const child = spawn(process.execPath, [path.resolve(__dirname, '../server.js')], {
     cwd: tempDataDir,
     windowsHide: true,
@@ -69,6 +71,8 @@ async function main() {
       API_TOKEN_SECRET: 'smoke-api-token-secret',
       ALLOW_PUBLIC_REGISTRATION: 'true',
       AUTH_DEBUG_TOKENS: 'true',
+      APP_BUILD_COMMIT: smokeCommit,
+      APP_RELEASE_ID: smokeCommit,
       GOOGLE_CLIENT_ID: 'google-client-id.apps.googleusercontent.com',
       GOOGLE_CLIENT_SECRET: 'google-client-secret',
       APPLE_CLIENT_ID: 'com.splitsheetstudio.web',
@@ -88,7 +92,10 @@ async function main() {
     if (!health.ok) throw new Error('health failed');
     const healthBody = await health.json();
     if (!healthBody.release) throw new Error('health missing release');
-    if (!Object.prototype.hasOwnProperty.call(healthBody, 'commit')) throw new Error('health missing commit field');
+    if (!healthBody.commit) throw new Error('health.commit missing — release smoke requires an identified build');
+    if (healthBody.commit !== smokeCommit) {
+      throw new Error(`health.commit mismatch: got ${healthBody.commit}, expected ${smokeCommit}`);
+    }
 
     const ready = await fetch(`http://127.0.0.1:${port}/ready`);
     if (!ready.ok) throw new Error('ready failed');

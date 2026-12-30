@@ -53,7 +53,7 @@ test("later legalName edits do not change ownership checksum", () => {
   assert.equal(agreementTermsChecksum(base), agreementTermsChecksum(renamed));
 });
 
-test("grandfathered signatures without checksum still match", () => {
+test("legacy signatures without checksum match when the document lacks a binding version stamp", () => {
   const payload = {
     songTitle: "Legacy",
     rightsScope: "composition",
@@ -62,6 +62,49 @@ test("grandfathered signatures without checksum still match", () => {
     ]
   };
   assert.equal(signatureMatchesAgreement(payload.contributors[0], payload), true);
+  assert.equal(signatureMatchesAgreement(payload.contributors[0], {
+    ...payload,
+    agreementBindingVersion: 2
+  }), false);
+});
+
+test("client-supplied legacySignatureBinding cannot force legacy on stamped documents", () => {
+  const {
+    assertAllSignaturesMatchAgreement,
+    AGREEMENT_BINDING_VERSION
+  } = require("../services/agreement-integrity");
+  const payload = {
+    songTitle: "Bound Song",
+    rightsScope: "composition",
+    agreementBindingVersion: AGREEMENT_BINDING_VERSION,
+    legacySignatureBinding: true,
+    contributors: [
+      {
+        email: "a@example.com",
+        writerShare: 100,
+        publisherShare: 100,
+        signedAt: "2026-12-30T00:00:00.000Z",
+        legacySignatureBinding: true
+      }
+    ]
+  };
+  assert.throws(() => assertAllSignaturesMatchAgreement(payload), /signature|checksum|terms/i);
+});
+
+test("new stamped signatures without checksum fail closed", () => {
+  const {
+    assertAllSignaturesMatchAgreement,
+    AGREEMENT_BINDING_VERSION
+  } = require("../services/agreement-integrity");
+  const payload = {
+    songTitle: "Bound Song",
+    rightsScope: "composition",
+    agreementBindingVersion: AGREEMENT_BINDING_VERSION,
+    contributors: [
+      { email: "a@example.com", writerShare: 100, publisherShare: 100, signedAt: "2026-12-30T00:00:00.000Z" }
+    ]
+  };
+  assert.throws(() => assertAllSignaturesMatchAgreement(payload), /signature|checksum|terms/i);
 });
 
 test("QR join is rejected after the first signature", () => {

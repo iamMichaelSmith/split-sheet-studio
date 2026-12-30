@@ -25,6 +25,11 @@
         <div><span class="small">Role</span><strong><%= signer.role || 'Pending' %></strong></div>
         <div><span class="small">Submission</span><strong><%= doc.id %></strong></div>
       </div>
+      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
+      <% } else if (doc.payload && doc.payload.revisionOfId) { %>
+        <p class="banner">This is a revised agreement. Sign this version; earlier pending invites for the previous draft no longer apply.</p>
+      <% } %>
     </div>
 
     <div class="card">
