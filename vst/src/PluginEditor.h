@@ -43,7 +43,8 @@ struct SplitSheetThemePalette
 };
 
 class SplitSheetStudioEditor final : public juce::AudioProcessorEditor,
-                                     private juce::Button::Listener
+                                     private juce::Button::Listener,
+                                     private juce::Timer
 {
 public:
     explicit SplitSheetStudioEditor(SplitSheetStudioProcessor&);
@@ -51,12 +52,14 @@ public:
 
     void paint(juce::Graphics&) override;
     void resized() override;
+    void reloadFromProcessorState();
 
 private:
     enum class Step
     {
         song,
         contributors,
+        timeline,
         review
     };
 
@@ -125,9 +128,13 @@ private:
     void applyTheme(SplitSheetTheme theme, bool persist);
     void restyleControls();
     void refreshContributionTimelinePanel();
+    void refreshContributorChoicesForTimeline();
+    void refreshFeatureFlagsFromServer();
+    void setContributionTimelineFeatureEnabled(bool enabled);
     void maybeGenerateBackendScreenshots();
     void populateDemoScreenshotState();
     void writeCurrentStepScreenshot(const juce::File& outputFile, int width, int height);
+    void timerCallback() override;
 
     SplitSheetStudioProcessor& processor;
     SplitSheetTheme currentTheme = SplitSheetTheme::bronze;
@@ -186,7 +193,8 @@ private:
     juce::TextButton updateDownloadButton { "Download Update" };
     juce::TextButton songStepButton { "1 Song" };
     juce::TextButton contributorsStepButton { "2 Contributors" };
-    juce::TextButton reviewStepButton { "3 Review & Submit" };
+    juce::TextButton timelineStepButton { "3 Timeline" };
+    juce::TextButton reviewStepButton { "4 Review & Submit" };
     juce::TextButton addContributorButton { "Add Contributor" };
     juce::TextButton setEqualSplitsButton { "Split Evenly" };
     juce::TextButton producerFiftyButton { "50% Producer / Rest" };
@@ -214,6 +222,7 @@ private:
     Step currentStep = Step::song;
     bool restoringSession = false;
     bool updateAvailable = false;
+    bool contributionTimelineFeatureEnabled = true;
     bool backendScreenshotMode = false;
     bool backendScreenshotQueued = false;
     juce::String updateDownloadUrl;

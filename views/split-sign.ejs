@@ -48,15 +48,13 @@
       </div>
     </div>
 
-    <% if (typeof contributionTimelineEnabled !== 'undefined' && contributionTimelineEnabled) { %>
-      <%- include('partials/contribution-timeline', {
-        entries: (typeof contributionTimeline !== 'undefined' && contributionTimeline && contributionTimeline.length)
-          ? contributionTimeline
-          : ((doc.payload && doc.payload.contributionTimeline) || []),
-        title: 'Contribution timeline',
-        disclaimer: typeof contributionTimelineDisclaimer !== 'undefined' ? contributionTimelineDisclaimer : null
-      }) %>
-    <% } %>
+    <%- include('partials/contribution-timeline', {
+      entries: (typeof contributionTimeline !== 'undefined' && contributionTimeline)
+        ? contributionTimeline
+        : ((typeof doc !== 'undefined' && doc.payload && doc.payload.contributionTimeline) || []),
+      title: 'Contribution timeline',
+      disclaimer: typeof contributionTimelineDisclaimer !== 'undefined' ? contributionTimelineDisclaimer : null
+    }) %>
 
     <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
     <% if (success) { %><div class="card banner"><b><%= success %></b></div><% } %>

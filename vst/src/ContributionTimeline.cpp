@@ -55,6 +55,18 @@ void ContributionTimelineStore::addEntry(ContributionTimelineEntry entry)
     entries.push_back(std::move(sanitized));
 }
 
+void ContributionTimelineStore::updateEntry(int index, ContributionTimelineEntry entry)
+{
+    auto sanitized = sanitize(std::move(entry));
+    if (sanitized.isEmpty())
+        return;
+
+    const juce::ScopedLock scoped(lock);
+    if (!juce::isPositiveAndBelow(index, static_cast<int>(entries.size())))
+        return;
+    entries[static_cast<size_t>(index)] = std::move(sanitized);
+}
+
 void ContributionTimelineStore::removeEntry(int index)
 {
     const juce::ScopedLock scoped(lock);
@@ -132,10 +144,25 @@ juce::var ContributionTimelineStore::toJsonVar() const
 void ContributionTimelineStore::loadDemoEntries()
 {
     setEntries({
-        { "00:00", "Producer", "Original instrumental" },
-        { "00:18", "Artist", "First verse" },
-        { "00:45", "Songwriter", "Chorus melody" },
-        { "01:12", "Co-producer", "Bass arrangement" },
-        { "01:38", "Featured artist", "Second verse" }
+        { "00:00", "Blak Marigold", "Laid down the original instrumental bed" },
+        { "00:42", "Avery Stone", "First verse melody and lyric pass" },
+        { "01:18", "Jordan Reed", "Chorus hook rewrite" },
+        { "02:05", "Sam Okonkwo", "Guitar fill into the bridge" },
+        { "02:47", "Riley Chen", "Ad-lib stack on final chorus" }
     });
+}
+
+bool ContributionTimelineStore::roundTripJsonMatches(const ContributionTimelineStore& store)
+{
+    ContributionTimelineStore restored;
+    restored.fromValueTree(store.toValueTree());
+
+    const auto original = store.getEntries();
+    const auto roundTripped = restored.getEntries();
+    if (original.size() != roundTripped.size())
+        return false;
+
+    const auto originalJson = juce::JSON::toString(store.toJsonVar());
+    const auto restoredJson = juce::JSON::toString(restored.toJsonVar());
+    return originalJson == restoredJson;
 }

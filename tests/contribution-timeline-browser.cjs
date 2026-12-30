@@ -146,13 +146,19 @@ test('real browser native form submit with CSRF shows timeline on review', async
     form.acceptCharset = 'UTF-8';
 
     const fields = {
-      songTitle: 'Browser Native Timeline',
+      songTitle: 'Neon Alley After Hours',
       date: '2026-08-24',
       allPartiesAgree: 'yes',
       collectSignaturesByInvite: 'yes',
-      contributionSessionTime: ['00:00', '00:45'],
-      contributionContributor: ['Producer', 'Songwriter'],
-      contributionDescription: ['Original instrumental', 'Chorus melody'],
+      contributionSessionTime: ['00:00', '00:42', '01:18', '02:05', '02:47'],
+      contributionContributor: ['Blak Marigold', 'Avery Stone', 'Jordan Reed', 'Sam Okonkwo', 'Riley Chen'],
+      contributionDescription: [
+        'Laid down the original instrumental bed',
+        'First verse melody and lyric pass',
+        'Chorus hook rewrite',
+        'Guitar fill into the bridge',
+        'Ad-lib stack on final chorus'
+      ],
       legalName: ['Avery Stone', 'Jordan Reed'],
       role: ['Writer', 'Producer'],
       email: ['avery-browser@example.test', 'jordan-browser@example.test'],
@@ -180,7 +186,7 @@ test('real browser native form submit with CSRF shows timeline on review', async
   assert.equal(submitResult, true);
   await page.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 60000 });
   const successHtml = await page.content();
-  assert.match(successHtml, /Browser Native Timeline|Signature invites|Split Sheet/i);
+  assert.match(successHtml, /Neon Alley After Hours|Signature invites|Split Sheet/i);
 
   const invites = [];
   const pattern = /\/split-sheet\/sign\/([^/"'\s]+)\/([^/"'\s]+)/g;
@@ -206,7 +212,8 @@ test('real browser native form submit with CSRF shows timeline on review', async
   await signerPage.goto(signUrl, { waitUntil: 'domcontentloaded' });
   const reviewHtml = await signerPage.content();
   assert.match(reviewHtml, /Contribution timeline/i);
-  assert.match(reviewHtml, /Original instrumental/);
+  assert.match(reviewHtml, /Laid down the original instrumental bed/);
+  assert.match(reviewHtml, /Ad-lib stack on final chorus/);
   assert.match(reviewHtml, /do not set ownership percentages/i);
   await signerPage.screenshot({ path: desktopShot, fullPage: true });
 

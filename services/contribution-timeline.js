@@ -1,6 +1,10 @@
 /**
  * Contribution timeline notes recorded during a DAW session.
  * Record-only: never used to compute or set ownership percentages.
+ *
+ * Storage is gated by CONTRIBUTION_TIMELINE_ENABLED. Once notes are stored,
+ * every review surface (and the PDF) must show them so signers never sign
+ * a packet containing notes they could not see.
  */
 
 const MAX_ENTRIES = 64;
@@ -85,16 +89,21 @@ function normalizeContributionTimeline(input) {
   return [];
 }
 
+/**
+ * Attach timeline notes only when the feature flag is on.
+ * When the flag is off, strip any incoming notes so new packets never hide
+ * content from signers. Existing stored notes on a document are left alone
+ * by callers that load from payload without re-attaching.
+ */
 function attachContributionTimeline(payload, input, { enabled = contributionTimelineEnabled() } = {}) {
   const next = { ...(payload || {}) };
-  const entries = normalizeContributionTimeline(input);
-  if (entries.length) {
-    next.contributionTimeline = entries;
-  } else if (!enabled && Array.isArray(next.contributionTimeline)) {
-    // Keep previously stored notes when the feature flag is off.
-  } else if (!entries.length) {
+  if (!enabled) {
     delete next.contributionTimeline;
+    return next;
   }
+  const entries = normalizeContributionTimeline(input);
+  if (entries.length) next.contributionTimeline = entries;
+  else delete next.contributionTimeline;
   return next;
 }
 
@@ -104,6 +113,17 @@ function contributionTimelineFromPayload(payload) {
 
 function contributionTimelineDisclaimer() {
   return "Session contribution notes are a memory aid only. They do not set ownership percentages.";
+}
+
+/** Locals for every sign / QR / success / admin review render. Always expose stored notes. */
+function contributionTimelineReviewLocals(payload) {
+  const entries = contributionTimelineFromPayload(payload);
+  return {
+    contributionTimeline: entries,
+    contributionTimelineEnabled: true,
+    contributionTimelineDisclaimer: contributionTimelineDisclaimer(),
+    hasContributionTimeline: entries.length > 0
+  };
 }
 
 function appendContributionTimelinePdfSection(pdf, payload, {
@@ -142,6 +162,7 @@ module.exports = {
   contributionTimelineDisclaimer,
   contributionTimelineEnabled,
   contributionTimelineFromPayload,
+  contributionTimelineReviewLocals,
   normalizeContributionEntry,
   normalizeContributionTimeline,
   parseContributionTimelineFromFlatFields

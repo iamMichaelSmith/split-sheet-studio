@@ -42,6 +42,14 @@
         </div>
       <% } %>
 
+      <%- include('partials/contribution-timeline', {
+        entries: (typeof contributionTimeline !== 'undefined' && contributionTimeline)
+          ? contributionTimeline
+          : ((typeof doc !== 'undefined' && doc.payload && doc.payload.contributionTimeline) || []),
+        title: 'Contribution timeline',
+        disclaimer: typeof contributionTimelineDisclaimer !== 'undefined' ? contributionTimelineDisclaimer : null
+      }) %>
+
       <% if (type === 'split-sheet') { %>
         <div class="home-actions">
           <a class="button-link" href="/account?tab=vault">Open vault</a>

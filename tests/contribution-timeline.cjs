@@ -4,6 +4,7 @@ const {
   attachContributionTimeline,
   contributionTimelineDisclaimer,
   contributionTimelineEnabled,
+  contributionTimelineReviewLocals,
   normalizeContributionTimeline,
   parseContributionTimelineFromFlatFields
 } = require('../services/contribution-timeline');
@@ -46,11 +47,23 @@ test('contribution timeline helpers keep ownership out of scope', () => {
   });
   assert.equal(fromFlat.length, 2);
 
+  const stripped = attachContributionTimeline({ songTitle: 'Night Drive', contributionTimeline: demoTimeline }, {
+    contributionTimeline: demoTimeline
+  }, { enabled: false });
+  assert.equal(stripped.contributionTimeline, undefined);
+
   const payload = attachContributionTimeline({ songTitle: 'Night Drive' }, {
     contributionTimeline: demoTimeline
-  });
+  }, { enabled: true });
   assert.equal(payload.contributionTimeline.length, 3);
   assert.equal(Object.prototype.hasOwnProperty.call(payload, 'writerShare'), false);
+
+  const review = contributionTimelineReviewLocals({
+    contributionTimeline: demoTimeline
+  });
+  assert.equal(review.contributionTimeline.length, 3);
+  assert.equal(review.hasContributionTimeline, true);
+  assert.match(review.contributionTimelineDisclaimer, /do not set ownership/i);
 });
 
 test('API export and CSRF-protected web create keep timeline as review-only notes', async (suite) => {
@@ -227,4 +240,106 @@ test('API export and CSRF-protected web create keep timeline as review-only note
     const acceptedHtml = await accepted.text();
     assert.match(acceptedHtml, /Form Timeline Session|Signature invites sent|Split Sheet/i);
   }
+});
+
+test('API create does not persist timeline when feature flag is off', async (suite) => {
+  const mail = await startSmtpSink();
+  const app = await startApp({
+    ...mail.environment,
+    CONTRIBUTION_TIMELINE_ENABLED: 'false'
+  });
+  suite.after(async () => {
+    await app.stop();
+    await mail.stop();
+  });
+
+  async function form(route, body, cookie, origin = app.baseUrl) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(body || {})) {
+      if (Array.isArray(value)) {
+        for (const item of value) params.append(key, String(item));
+      } else if (value !== undefined && value !== null) {
+        params.append(key, String(value));
+      }
+    }
+    return fetch(app.baseUrl + route, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin,
+        ...(cookie ? { cookie } : {})
+      },
+      body: params
+    });
+  }
+
+  async function json(route, { method = 'GET', body, token, status = 200 } = {}) {
+    const response = await fetch(app.baseUrl + route, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        ...(token ? { authorization: `Bearer ${token}` } : {})
+      },
+      body: body === undefined ? undefined : JSON.stringify(body)
+    });
+    const result = await response.json();
+    assert.equal(response.status, status, `${method} ${route}: ${JSON.stringify(result)}`);
+    return result;
+  }
+
+  const email = `timeline-off-${Date.now()}@example.test`;
+  const registered = await json('/api/auth/register', {
+    method: 'POST',
+    status: 201,
+    body: { email, password, displayName: 'Timeline Off' }
+  });
+  const verifyToken = emailToken(mail.messages.at(-1), 'verify-email');
+  assert.ok(verifyToken);
+  await json('/api/auth/verify-email', { method: 'POST', body: { token: verifyToken } });
+
+  const adminLogin = await form('/admin/login', {
+    username: app.environment.ADMIN_USER,
+    password: app.environment.ADMIN_PASS
+  });
+  assert.equal(adminLogin.status, 302);
+  const adminCookie = cookieHeader(adminLogin);
+  const planResponse = await form(`/admin/users/${registered.user.id}/plan`, { planKey: 'creator' }, adminCookie);
+  assert.equal(planResponse.status, 302);
+
+  const login = await json('/api/auth/login', { method: 'POST', body: { email, password } });
+  const me = await json('/api/me', { token: login.accessToken });
+  assert.equal(me.features.contributionTimeline, false);
+
+  const created = await json('/api/split-sheets', {
+    method: 'POST',
+    status: 201,
+    token: login.accessToken,
+    body: {
+      songTitle: 'Flag Off Session',
+      date: '2026-08-24',
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      contributionTimeline: demoTimeline,
+      contributors: [
+        {
+          legalName: 'Avery Stone',
+          role: 'Writer',
+          email: 'avery-off@example.test',
+          writerShare: 50,
+          publisherShare: 50
+        },
+        {
+          legalName: 'Jordan Reed',
+          role: 'Producer',
+          email: 'jordan-off@example.test',
+          writerShare: 50,
+          publisherShare: 50
+        }
+      ]
+    }
+  });
+
+  const detail = await json(`/api/split-sheets/${created.splitSheet.id}`, { token: login.accessToken });
+  assert.equal(detail.splitSheet?.payload?.contributionTimeline, undefined);
 });

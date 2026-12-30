@@ -105,6 +105,13 @@ public:
         juce::String errorMessage;
     };
 
+    struct MeResponse
+    {
+        bool ok = false;
+        bool contributionTimelineEnabled = false;
+        juce::String errorMessage;
+    };
+
     using ReadyCallback = std::function<void (ReadyResponse)>;
     using LoginCallback = std::function<void (LoginResponse)>;
     using SplitSheetCallback = std::function<void (SplitSheetResponse)>;
@@ -113,6 +120,7 @@ public:
     using LastCrewCallback = std::function<void (LastCrewResponse)>;
     using QrCallback = std::function<void (QrResponse)>;
     using BrandingCallback = std::function<void (BrandingResponse)>;
+    using MeCallback = std::function<void (MeResponse)>;
 
     void setBaseUrl(juce::String newBaseUrl);
     juce::String getBaseUrl() const;
@@ -123,6 +131,7 @@ public:
     void logout(juce::String refreshToken, std::function<void()> callback) const;
     void createSplitSheet(juce::String accessToken, juce::var payload, SplitSheetCallback callback) const;
     void fetchPluginUpdate(juce::String currentVersion, PluginUpdateCallback callback) const;
+    void fetchMe(juce::String accessToken, MeCallback callback) const;
     void fetchCollaborators(juce::String accessToken, CollaboratorsCallback callback) const;
     void fetchLastCrew(juce::String accessToken, LastCrewCallback callback) const;
     void fetchSplitSheetQr(juce::String accessToken, juce::String splitSheetId, QrCallback callback) const;

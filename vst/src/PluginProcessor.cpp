@@ -1,6 +1,24 @@
 ﻿#include "PluginProcessor.h"
 #include "PluginEditor.h"
 
+namespace
+{
+    juce::String formatSessionSeconds(double seconds)
+    {
+        seconds = juce::jmax(0.0, seconds);
+        const auto totalSeconds = static_cast<int>(seconds);
+        const auto minutes = totalSeconds / 60;
+        const auto secs = totalSeconds % 60;
+        if (minutes >= 60)
+        {
+            const auto hours = minutes / 60;
+            const auto mins = minutes % 60;
+            return juce::String::formatted("%d:%02d:%02d", hours, mins, secs);
+        }
+        return juce::String::formatted("%02d:%02d", minutes, secs);
+    }
+}
+
 SplitSheetStudioProcessor::SplitSheetStudioProcessor()
     : juce::AudioProcessor(BusesProperties().withInput("Input", juce::AudioChannelSet::stereo(), true)
                                              .withOutput("Output", juce::AudioChannelSet::stereo(), true))
@@ -8,7 +26,12 @@ SplitSheetStudioProcessor::SplitSheetStudioProcessor()
 }
 
 const juce::String SplitSheetStudioProcessor::getName() const { return "Split Sheet Studio"; }
-void SplitSheetStudioProcessor::prepareToPlay(double, int) {}
+
+void SplitSheetStudioProcessor::prepareToPlay(double, int)
+{
+    sessionStartMs.store(juce::Time::getMillisecondCounter(), std::memory_order_relaxed);
+}
+
 void SplitSheetStudioProcessor::releaseResources() {}
 
 bool SplitSheetStudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -24,6 +47,27 @@ void SplitSheetStudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, j
         if (channel >= getTotalNumInputChannels())
             buffer.clear(channel, 0, buffer.getNumSamples());
     }
+
+    // Lock-free, allocation-free playhead snapshot for Mark now.
+    bool valid = false;
+    double seconds = 0.0;
+    if (auto* playHead = getPlayHead())
+    {
+        if (auto position = playHead->getPosition())
+        {
+            if (auto timeInSeconds = position->getTimeInSeconds())
+            {
+                seconds = *timeInSeconds;
+                valid = true;
+            }
+        }
+    }
+    hostPlayheadSeconds.store(seconds, std::memory_order_relaxed);
+    hostPlayheadValid.store(valid, std::memory_order_relaxed);
+
+    juce::uint32 expected = 0;
+    const auto now = juce::Time::getMillisecondCounter();
+    sessionStartMs.compare_exchange_strong(expected, now, std::memory_order_relaxed);
 }
 
 juce::AudioProcessorEditor* SplitSheetStudioProcessor::createEditor() { return new SplitSheetStudioEditor(*this); }
@@ -44,6 +88,10 @@ void SplitSheetStudioProcessor::changeProgramName(int, const juce::String&) {}
 
 void SplitSheetStudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
+    // Timeline uses its own lock; copy it before taking stateLock so hosts calling
+    // this off the message thread never nest the two CriticalSections.
+    auto timelineTree = contributionTimeline.toValueTree();
+
     juce::ValueTree state("SplitSheetStudioState");
     {
         const juce::ScopedLock lock(stateLock);
@@ -54,8 +102,8 @@ void SplitSheetStudioProcessor::getStateInformation(juce::MemoryBlock& destData)
         state.setProperty("accessToken", accessToken, nullptr);
         state.setProperty("refreshToken", refreshToken, nullptr);
         state.setProperty("themeKey", themeKey, nullptr);
-        state.appendChild(contributionTimeline.toValueTree(), nullptr);
     }
+    state.appendChild(timelineTree, nullptr);
 
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
     copyXmlToBinary(*xml, destData);
@@ -71,16 +119,29 @@ void SplitSheetStudioProcessor::setStateInformation(const void* data, int sizeIn
     if (!state.isValid())
         return;
 
-    const juce::ScopedLock lock(stateLock);
-    apiClient.setBaseUrl(state["baseUrl"].toString());
-    statusText = state["statusText"].toString();
-    userEmail = state["userEmail"].toString();
-    displayName = state["displayName"].toString();
-    accessToken = state["accessToken"].toString();
-    refreshToken = state["refreshToken"].toString();
-    const auto restoredThemeKey = state["themeKey"].toString();
-    themeKey = restoredThemeKey.isNotEmpty() ? restoredThemeKey : "bronze";
+    {
+        const juce::ScopedLock lock(stateLock);
+        apiClient.setBaseUrl(state["baseUrl"].toString());
+        statusText = state["statusText"].toString();
+        userEmail = state["userEmail"].toString();
+        displayName = state["displayName"].toString();
+        accessToken = state["accessToken"].toString();
+        refreshToken = state["refreshToken"].toString();
+        const auto restoredThemeKey = state["themeKey"].toString();
+        themeKey = restoredThemeKey.isNotEmpty() ? restoredThemeKey : "bronze";
+    }
+
     contributionTimeline.fromValueTree(state);
+    notifyEditorStateRestored();
+}
+
+void SplitSheetStudioProcessor::notifyEditorStateRestored()
+{
+    juce::MessageManager::callAsync([this]
+    {
+        if (auto* editor = dynamic_cast<SplitSheetStudioEditor*>(getActiveEditor()))
+            editor->reloadFromProcessorState();
+    });
 }
 
 SplitSheetApiClient& SplitSheetStudioProcessor::getApiClient() { return apiClient; }
@@ -93,6 +154,29 @@ ContributionTimelineStore& SplitSheetStudioProcessor::getContributionTimeline()
 const ContributionTimelineStore& SplitSheetStudioProcessor::getContributionTimeline() const
 {
     return contributionTimeline;
+}
+
+juce::String SplitSheetStudioProcessor::getSuggestedMarkTime() const
+{
+    if (hostPlayheadValid.load(std::memory_order_relaxed))
+        return formatSessionSeconds(hostPlayheadSeconds.load(std::memory_order_relaxed));
+
+    const auto start = sessionStartMs.load(std::memory_order_relaxed);
+    if (start == 0)
+        return "00:00";
+
+    const auto elapsedMs = juce::Time::getMillisecondCounter() - start;
+    return formatSessionSeconds(static_cast<double>(elapsedMs) / 1000.0);
+}
+
+double SplitSheetStudioProcessor::getHostPlayheadSeconds() const
+{
+    return hostPlayheadSeconds.load(std::memory_order_relaxed);
+}
+
+bool SplitSheetStudioProcessor::hasHostPlayhead() const
+{
+    return hostPlayheadValid.load(std::memory_order_relaxed);
 }
 
 juce::String SplitSheetStudioProcessor::getStatusText() const

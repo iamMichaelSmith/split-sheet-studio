@@ -102,7 +102,8 @@ const {
   appendContributionTimelinePdfSection,
   contributionTimelineDisclaimer,
   contributionTimelineEnabled,
-  contributionTimelineFromPayload
+  contributionTimelineFromPayload,
+  contributionTimelineReviewLocals
 } = require("./services/contribution-timeline");
 const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
 const { createMonitoring } = require("./services/monitoring");
@@ -849,6 +850,11 @@ function isInviteConversionPath(pathname = "") {
 function queueAcquisitionSignUp(req, method, nextPath = "") {
   if (isInviteConversionPath(nextPath) || isSigningInvitePath(nextPath)) return null;
   return queueGaEvent(req, "sign_up", signUpGaParams(method));
+}
+
+function withContributionTimelineReview(payloadOrDoc, locals = {}) {
+  const payload = payloadOrDoc?.payload || payloadOrDoc || {};
+  return { ...locals, ...contributionTimelineReviewLocals(payload) };
 }
 
 function signerSuccessRenderModel(req, overrides = {}) {
@@ -4987,6 +4993,7 @@ app.post("/split-sheet", splitSheetSubmitLimiter, requireWebAuth, async (req, re
       title: collectByInvite ? "Split Sheet created. Signature invites sent." : "Split Sheet submitted",
       id: saved.id,
       type: "split-sheet",
+      doc: saved,
       songTitle: payload.songTitle,
       version: payload.version,
       pdfUrl: pdfDownloadUrl(saved),
@@ -4994,7 +5001,8 @@ app.post("/split-sheet", splitSheetSubmitLimiter, requireWebAuth, async (req, re
       collectSignaturesByInvite: collectByInvite,
       emailResult,
       qr,
-      clearDraftKey: `splitSheetDraft.v2.${req.webUser.id}.${payload.revisionOfId || 'new'}`
+      clearDraftKey: `splitSheetDraft.v2.${req.webUser.id}.${payload.revisionOfId || 'new'}`,
+      ...withContributionTimelineReview(saved)
     });
   } catch (error) {
     if (error instanceof ApiAuthError) {
@@ -5016,7 +5024,7 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
   if (requireSignerAccount(req, res, signer)) return;
 
   if (signer.signedAt) {
-    return res.render("split-sign-success", signerSuccessRenderModel(req, {
+    return res.render("split-sign-success", signerSuccessRenderModel(req, withContributionTimelineReview(doc, {
       doc,
       signer,
       everyoneSigned: doc.status === "completed",
@@ -5024,7 +5032,7 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
       message: doc.status === "completed"
         ? "Your signature is already saved and the completed split sheet has been issued."
         : "Your signature is already saved. We are waiting on the remaining contributor(s)."
-    }));
+    })));
   }
   if (isPast(signer.signerTokenExpiresAt)) {
     return res.status(410).render("auth-message", {
@@ -5063,12 +5071,11 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
     doc,
     signer,
     timeline: splitSignerTimeline(doc),
-    contributionTimeline: contributionTimelineFeatureEnabled ? contributionTimelineFromPayload(doc.payload) : [],
-    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     error: null,
-    success: null
+    success: null,
+    ...withContributionTimelineReview(doc)
   });
 });
 
@@ -5148,7 +5155,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       agreementTermsChecksum: agreementTermsChecksum(invitation.payload || {}),
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       error: error.message || "Invalid signature or profile details.",
-      success: null
+      success: null,
+      ...withContributionTimelineReview(invitation)
     });
   }
 
@@ -5262,7 +5270,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       error: missingProfile.length
         ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
         : "Review confirmation, typed name, and drawn signature are required.",
-      success: null
+      success: null,
+      ...withContributionTimelineReview(validationError.doc)
     });
   }
 
@@ -5293,7 +5302,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
 
   const signer = (mutation.doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token) || mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
-  res.render("split-sign-success", signerSuccessRenderModel(req, {
+  res.render("split-sign-success", signerSuccessRenderModel(req, withContributionTimelineReview(mutation.doc, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
@@ -5305,7 +5314,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
         ? "Submitted. The final packet was generated and emailed to every contributor."
         : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
       : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
-  }));
+  })));
 });
 
 app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
@@ -5325,13 +5334,13 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     });
   }
   if (doc.status === "completed") {
-    return res.render("split-sign-success", signerSuccessRenderModel(req, {
+    return res.render("split-sign-success", signerSuccessRenderModel(req, withContributionTimelineReview(doc, {
       doc,
       signer: (doc.payload.contributors || [])[0] || {},
       everyoneSigned: true,
       emailResult: doc.payload?.completionEmailDelivery || null,
       message: "This split sheet is already fully signed."
-    }));
+    })));
   }
 
   const selectedIndex = Number(req.query.slot);
@@ -5358,9 +5367,8 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     timeline: splitSignerTimeline(doc),
-    contributionTimeline: contributionTimelineFeatureEnabled ? contributionTimelineFromPayload(doc.payload) : [],
-    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
-    error: null
+    error: null,
+    ...withContributionTimelineReview(doc)
   };
 
   if (selected && selected.signedAt) {
@@ -5427,7 +5435,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       agreementTermsChecksum: agreementTermsChecksum(invitation.payload || {}),
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       timeline: splitSignerTimeline(invitation),
-      error: error.message || "Invalid details."
+      error: error.message || "Invalid details.",
+      ...withContributionTimelineReview(invitation)
     });
   }
   const email = String(req.body.email || "").trim().toLowerCase();
@@ -5666,7 +5675,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       timeline: splitSignerTimeline(mutation.doc),
       error: null,
-      notice: `${mutation.signer?.legalName || mutation.signer?.email || "You"} joined. Shares were rebalanced evenly. Others can still join until the first signature.`
+      notice: `${mutation.signer?.legalName || mutation.signer?.email || "You"} joined. Shares were rebalanced evenly. Others can still join until the first signature.`,
+      ...withContributionTimelineReview(mutation.doc)
     });
   }
   if (mutation.invalidInput) {
@@ -5684,7 +5694,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
         ? "Ownership totals must equal 100% before this signature can be saved."
         : (missingProfile.length
           ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
-          : "Review confirmation, typed name, and drawn signature are required.")
+          : "Review confirmation, typed name, and drawn signature are required."),
+      ...withContributionTimelineReview(validationError.doc)
     });
   }
 
@@ -5715,7 +5726,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
   const signer = mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
-  return res.render("split-sign-success", signerSuccessRenderModel(req, {
+  return res.render("split-sign-success", signerSuccessRenderModel(req, withContributionTimelineReview(mutation.doc, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
@@ -5727,7 +5738,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
           ? "Submitted. The final packet was generated and emailed to every contributor."
           : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
         : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
-  }));
+  })));
 });
 
 app.get("/verify/split-sheet/:id", splitSheetPublicLimiter, async (req, res) => {
@@ -6156,11 +6167,10 @@ app.get("/admin/split/:id", adminLimiter, requireAdmin, async (req, res) => {
   res.render("admin-split-detail", {
     doc,
     timeline,
-    contributionTimeline: contributionTimelineFromPayload(doc.payload),
-    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     signerStats,
     revisionUrl: doc.status === "completed" ? revisionUrlFor(doc) : null,
-    banner: req.query.banner || ""
+    banner: req.query.banner || "",
+    ...contributionTimelineReviewLocals(doc.payload)
   });
 });
 

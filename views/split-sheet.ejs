@@ -708,6 +708,26 @@ function renderReview(){
   const songLine=document.createElement('p'); songLine.textContent=`Song: ${song}`;
   const scopeLine=document.createElement('p'); scopeLine.textContent=`Rights covered: ${scopeLabel}`;
   const list=document.createElement('ul'); review.append(songLine,scopeLine,list);
+  const sessionTimes = getVals('contributionSessionTime');
+  const timelineContributors = getVals('contributionContributor');
+  const timelineDescriptions = getVals('contributionDescription');
+  const timelineCount = Math.max(sessionTimes.length, timelineContributors.length, timelineDescriptions.length);
+  if (timelineCount > 0) {
+    const timelineHeading = document.createElement('p');
+    timelineHeading.textContent = 'Contribution timeline (session notes; not ownership):';
+    review.append(timelineHeading);
+    const timelineList = document.createElement('ul');
+    for (let i = 0; i < timelineCount; i += 1) {
+      const time = String(sessionTimes[i] || '').trim();
+      const who = String(timelineContributors[i] || '').trim();
+      const note = String(timelineDescriptions[i] || '').trim();
+      if (!time && !who && !note) continue;
+      const row = document.createElement('li');
+      row.textContent = `${time || '—'} · ${who || 'Unnamed'} — ${note || 'Contribution noted'}`;
+      timelineList.append(row);
+    }
+    if (timelineList.childNodes.length) review.append(timelineList);
+  }
   const cards = Array.from(document.querySelectorAll('.contributor-card'));
   for(let i=0;i<names.length;i++){
     const compositionText = includesComposition() ? `Writer ${writer[i]||0}% / Publisher ${publisher[i]||0}%` : '';

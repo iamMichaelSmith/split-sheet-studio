@@ -26,6 +26,7 @@ public:
     void clear();
     void setEntries(std::vector<ContributionTimelineEntry> nextEntries);
     void addEntry(ContributionTimelineEntry entry);
+    void updateEntry(int index, ContributionTimelineEntry entry);
     void removeEntry(int index);
     std::vector<ContributionTimelineEntry> getEntries() const;
     int size() const;
@@ -34,6 +35,9 @@ public:
     void fromValueTree(const juce::ValueTree& tree);
     juce::var toJsonVar() const;
     void loadDemoEntries();
+
+    /** Round-trip helpers used by the console persistence/export test. */
+    static bool roundTripJsonMatches(const ContributionTimelineStore& store);
 
 private:
     mutable juce::CriticalSection lock;

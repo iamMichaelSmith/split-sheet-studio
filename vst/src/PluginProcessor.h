@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
+#include <atomic>
 #include "ApiClient.h"
 #include "ContributionTimeline.h"
 
@@ -42,6 +43,11 @@ public:
     ContributionTimelineStore& getContributionTimeline();
     const ContributionTimelineStore& getContributionTimeline() const;
 
+    /** Message-thread safe suggested mark time: host playhead when valid, else session elapsed. */
+    juce::String getSuggestedMarkTime() const;
+    double getHostPlayheadSeconds() const;
+    bool hasHostPlayhead() const;
+
     juce::String getStatusText() const;
     void setStatusText(juce::String newStatus);
 
@@ -64,6 +70,8 @@ public:
     void clearSession();
 
 private:
+    void notifyEditorStateRestored();
+
     SplitSheetApiClient apiClient;
     ContributionTimelineStore contributionTimeline;
     juce::String statusText { "Ready" };
@@ -73,4 +81,8 @@ private:
     juce::String refreshToken;
     juce::String themeKey { "bronze" };
     juce::CriticalSection stateLock;
+
+    std::atomic<double> hostPlayheadSeconds { 0.0 };
+    std::atomic<bool> hostPlayheadValid { false };
+    std::atomic<juce::uint32> sessionStartMs { 0 };
 };

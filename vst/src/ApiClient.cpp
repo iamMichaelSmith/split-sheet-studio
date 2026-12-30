@@ -270,6 +270,28 @@ namespace
     }
 }
 
+void SplitSheetApiClient::fetchMe(juce::String accessToken, MeCallback callback) const
+{
+    runAuthedGet(baseUrl + "/api/me", accessToken,
+                 [callback = std::move(callback)](juce::var response, juce::String fallbackError) mutable
+                 {
+                     MeResponse result;
+                     if (auto* object = response.getDynamicObject())
+                     {
+                         result.ok = object->getProperty("ok");
+                         result.errorMessage = object->getProperty("error").toString();
+                         if (auto featuresVar = object->getProperty("features"); featuresVar.isObject())
+                         {
+                             if (auto* features = featuresVar.getDynamicObject())
+                                 result.contributionTimelineEnabled = features->getProperty("contributionTimeline");
+                         }
+                     }
+                     if (!result.ok && result.errorMessage.isEmpty())
+                         result.errorMessage = fallbackError.isNotEmpty() ? fallbackError : "Could not load account features";
+                     callback(result);
+                 });
+}
+
 void SplitSheetApiClient::fetchCollaborators(juce::String accessToken, CollaboratorsCallback callback) const
 {
     runAuthedGet(baseUrl + "/api/collaborators", accessToken,

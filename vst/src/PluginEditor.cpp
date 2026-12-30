@@ -17,7 +17,8 @@ namespace
     constexpr int defaultEditorWidth = 920;
     constexpr int defaultEditorHeight = 680;
     constexpr int authedMinEditorWidth = 860;
-    constexpr int authedMinEditorHeight = 620;
+    constexpr int authedMinEditorHeight = 680;
+    constexpr int timelineMinEditorHeight = 760;
     constexpr int loginMinEditorWidth = 720;
     constexpr int loginMinEditorHeight = 560;
     constexpr int loginUpdateMinEditorHeight = 620;
@@ -788,6 +789,7 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     styleButton(submitButton, palette, palette.accent, palette.card);
     styleStepButton(songStepButton, true, palette);
     styleStepButton(contributorsStepButton, false, palette);
+    styleStepButton(timelineStepButton, false, palette);
     styleStepButton(reviewStepButton, false, palette);
 
     themeSelector.addItem("Bronze", static_cast<int>(SplitSheetTheme::bronze));
@@ -817,6 +819,7 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     updateDownloadButton.addListener(this);
     songStepButton.addListener(this);
     contributorsStepButton.addListener(this);
+    timelineStepButton.addListener(this);
     reviewStepButton.addListener(this);
     addContributorButton.addListener(this);
     setEqualSplitsButton.addListener(this);
@@ -827,12 +830,12 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     nextStepButton.addListener(this);
     submitButton.addListener(this);
 
-    for (auto* component : std::array<juce::Component*, 34>{
+    for (auto* component : std::array<juce::Component*, 35>{
              &titleLabel, &subtitleLabel, &statusBadgeLabel, &statusLabel,
              &baseUrlLabel, &baseUrlEditor, &readyButton, &emailLabel, &emailEditor,
              &passwordLabel, &passwordEditor, &loginButton, &createAccountButton,
              &forgotPasswordButton, &updateDownloadButton, &songStepButton,
-             &contributorsStepButton, &reviewStepButton, &welcomeLabel, &songTitleLabel,
+             &contributorsStepButton, &timelineStepButton, &reviewStepButton, &welcomeLabel, &songTitleLabel,
              &songTitleEditor, &alternateTitleLabel, &alternateTitleEditor, &dateLabel,
              &dateEditor, &sessionLocationLabel, &sessionLocationEditor, &iswcLabel,
              &iswcEditor, &isrcLabel, &isrcEditor, &notesLabel, &notesEditor, &themeSelector })
@@ -859,9 +862,20 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     addAndMakeVisible(submitButton);
     addAndMakeVisible(reviewViewport);
     addAndMakeVisible(contributionTimelinePanel);
+    contributionTimelinePanel.onRequestMarkTime = [this]
+    {
+        return processor.getSuggestedMarkTime();
+    };
     contributionTimelinePanel.onAddEntry = [this](ContributionTimelineEntry entry)
     {
         processor.getContributionTimeline().addEntry(std::move(entry));
+        refreshContributionTimelinePanel();
+        refreshReviewSummary();
+        processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+    };
+    contributionTimelinePanel.onUpdateEntry = [this](int index, ContributionTimelineEntry entry)
+    {
+        processor.getContributionTimeline().updateEntry(index, std::move(entry));
         refreshContributionTimelinePanel();
         refreshReviewSummary();
         processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
@@ -883,7 +897,8 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
 
     songStepButton.setButtonText("01  SONG");
     contributorsStepButton.setButtonText("02  CONTRIBUTORS");
-    reviewStepButton.setButtonText("03  REVIEW & SEND");
+    timelineStepButton.setButtonText("03  TIMELINE");
+    reviewStepButton.setButtonText("04  REVIEW & SEND");
     loginButton.setButtonText("SIGN IN");
     createAccountButton.setButtonText("CREATE ACCOUNT");
     forgotPasswordButton.setButtonText("FORGOT PASSWORD?");
@@ -895,6 +910,7 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     setResizable(true, false);
     setResizeLimits(loginMinEditorWidth, loginMinEditorHeight, maxEditorWidth, maxEditorHeight);
     setSize(defaultEditorWidth, defaultEditorHeight);
+    startTimerHz(4);
 
     if (backendScreenshotMode)
         populateDemoScreenshotState();
@@ -910,6 +926,7 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
 
 SplitSheetStudioEditor::~SplitSheetStudioEditor()
 {
+    stopTimer();
     setLookAndFeel(nullptr);
     readyButton.removeListener(this);
     loginButton.removeListener(this);
@@ -918,6 +935,7 @@ SplitSheetStudioEditor::~SplitSheetStudioEditor()
     updateDownloadButton.removeListener(this);
     songStepButton.removeListener(this);
     contributorsStepButton.removeListener(this);
+    timelineStepButton.removeListener(this);
     reviewStepButton.removeListener(this);
     addContributorButton.removeListener(this);
     setEqualSplitsButton.removeListener(this);
@@ -1024,6 +1042,7 @@ void SplitSheetStudioEditor::restyleControls()
     styleButton(submitButton, palette, palette.accent, palette.card);
     styleStepButton(songStepButton, currentStep == Step::song, palette);
     styleStepButton(contributorsStepButton, currentStep == Step::contributors, palette);
+    styleStepButton(timelineStepButton, currentStep == Step::timeline, palette);
     styleStepButton(reviewStepButton, currentStep == Step::review, palette);
     styleComboBox(themeSelector, "Choose skin", palette);
 
@@ -1220,11 +1239,19 @@ void SplitSheetStudioEditor::resized()
     welcomeLabel.setBounds(0, 0, 0, 0);
     area.removeFromTop(14);
     auto tabs = area.removeFromTop(34);
-    songStepButton.setBounds(tabs.removeFromLeft(130));
-    tabs.removeFromLeft(10);
-    contributorsStepButton.setBounds(tabs.removeFromLeft(178));
-    tabs.removeFromLeft(10);
-    reviewStepButton.setBounds(tabs.removeFromLeft(190));
+    const auto tabGap = 8;
+    const auto tabCount = contributionTimelineFeatureEnabled ? 4 : 3;
+    const auto tabWidth = juce::jmax(110, (tabs.getWidth() - tabGap * (tabCount - 1)) / tabCount);
+    songStepButton.setBounds(tabs.removeFromLeft(tabWidth));
+    tabs.removeFromLeft(tabGap);
+    contributorsStepButton.setBounds(tabs.removeFromLeft(tabWidth));
+    tabs.removeFromLeft(tabGap);
+    if (contributionTimelineFeatureEnabled)
+    {
+        timelineStepButton.setBounds(tabs.removeFromLeft(tabWidth));
+        tabs.removeFromLeft(tabGap);
+    }
+    reviewStepButton.setBounds(tabs.removeFromLeft(tabWidth));
     area.removeFromTop(20);
 
     auto footer = area.removeFromBottom(44);
@@ -1261,9 +1288,7 @@ void SplitSheetStudioEditor::resized()
             contentArea.removeFromTop(12);
             notesLabel.setBounds(contentArea.removeFromTop(20));
             contentArea.removeFromTop(6);
-            notesEditor.setBounds(contentArea.removeFromTop(72));
-            contentArea.removeFromTop(12);
-            contributionTimelinePanel.setBounds(contentArea);
+            notesEditor.setBounds(contentArea);
             break;
         }
         case Step::contributors: {
@@ -1288,6 +1313,10 @@ void SplitSheetStudioEditor::resized()
             contentArea.removeFromTop(12);
             contributorsViewport.setBounds(contentArea);
             refreshContributorCanvas();
+            break;
+        }
+        case Step::timeline: {
+            contributionTimelinePanel.setBounds(contentArea);
             break;
         }
         case Step::review: {
@@ -1382,6 +1411,12 @@ if (button == &readyButton)
         return;
     }
 
+    if (button == &timelineStepButton)
+    {
+        switchStep(Step::timeline);
+        return;
+    }
+
     if (button == &reviewStepButton)
     {
         switchStep(Step::review);
@@ -1431,6 +1466,8 @@ if (button == &readyButton)
         if (currentStep == Step::song)
             switchStep(Step::contributors);
         else if (currentStep == Step::contributors)
+            switchStep(contributionTimelineFeatureEnabled ? Step::timeline : Step::review);
+        else if (currentStep == Step::timeline)
             switchStep(Step::review);
         return;
     }
@@ -1598,7 +1635,11 @@ void SplitSheetStudioEditor::refreshViewState()
 {
     const auto authed = isAuthenticated();
     const auto minWidth = authed ? authedMinEditorWidth : loginMinEditorWidth;
-    const auto minHeight = authed ? authedMinEditorHeight : (updateAvailable ? loginUpdateMinEditorHeight : loginMinEditorHeight);
+    const auto minHeight = !authed
+        ? (updateAvailable ? loginUpdateMinEditorHeight : loginMinEditorHeight)
+        : (contributionTimelineFeatureEnabled && currentStep == Step::timeline
+            ? timelineMinEditorHeight
+            : authedMinEditorHeight);
     setResizeLimits(minWidth, minHeight, maxEditorWidth, maxEditorHeight);
 
     const auto targetWidth = juce::jmax(getWidth(), minWidth);
@@ -1625,8 +1666,12 @@ void SplitSheetStudioEditor::refreshViewState()
     updateDownloadButton.setVisible(updateAvailable);
     themeSelector.setVisible(true);
 
+    if (authed && currentStep == Step::timeline && !contributionTimelineFeatureEnabled)
+        currentStep = Step::review;
+
     songStepButton.setVisible(authed);
     contributorsStepButton.setVisible(authed);
+    timelineStepButton.setVisible(authed && contributionTimelineFeatureEnabled);
     reviewStepButton.setVisible(authed);
     welcomeLabel.setVisible(false);
     validationLabel.setVisible(authed);
@@ -1635,6 +1680,7 @@ void SplitSheetStudioEditor::refreshViewState()
 
     const auto showSong = authed && currentStep == Step::song;
     const auto showContributors = authed && currentStep == Step::contributors;
+    const auto showTimeline = authed && contributionTimelineFeatureEnabled && currentStep == Step::timeline;
     const auto showReview = authed && currentStep == Step::review;
     reviewViewport.setVisible(showReview);
 
@@ -1652,7 +1698,7 @@ void SplitSheetStudioEditor::refreshViewState()
     isrcEditor.setVisible(showSong);
     notesLabel.setVisible(showSong);
     notesEditor.setVisible(showSong);
-    contributionTimelinePanel.setVisible(showSong);
+    contributionTimelinePanel.setVisible(showTimeline);
 
     contributorsLabel.setVisible(showContributors);
     contributorsHintLabel.setVisible(showContributors);
@@ -1707,8 +1753,16 @@ void SplitSheetStudioEditor::refreshViewState()
         populateSignedInDefaults();
 
     updateStepButtons();
-    nextStepButton.setButtonText(currentStep == Step::song ? "Next: Contributors" : "Next: Review");
+    if (currentStep == Step::song)
+        nextStepButton.setButtonText("Next: Contributors");
+    else if (currentStep == Step::contributors)
+        nextStepButton.setButtonText(contributionTimelineFeatureEnabled ? "Next: Timeline" : "Next: Review");
+    else if (currentStep == Step::timeline)
+        nextStepButton.setButtonText("Next: Review");
+    else
+        nextStepButton.setButtonText("Continue  >");
     refreshRecipientButtons();
+    refreshContributorChoicesForTimeline();
     refreshReviewSummary();
     refreshSubmitState();
     resized();
@@ -1773,6 +1827,7 @@ void SplitSheetStudioEditor::restoreSessionIfNeeded()
             editor.updateStatus("Signed in as " + (response.displayName.isNotEmpty() ? response.displayName : response.userEmail),
                                 editor.palette.success);
             editor.loadCollaboratorRoster();
+            editor.refreshFeatureFlagsFromServer();
         }
         else
         {
@@ -1810,6 +1865,7 @@ void SplitSheetStudioEditor::runLogin()
                                 editor.palette.success);
             editor.refreshViewState();
             editor.loadCollaboratorRoster();
+            editor.refreshFeatureFlagsFromServer();
         }
         else
         {
@@ -1878,6 +1934,7 @@ void SplitSheetStudioEditor::setBusy(bool busy)
     forgotPasswordButton.setEnabled(!busy);
     songStepButton.setEnabled(!busy);
     contributorsStepButton.setEnabled(!busy);
+    timelineStepButton.setEnabled(!busy);
     reviewStepButton.setEnabled(!busy);
     addContributorButton.setEnabled(!busy);
     setEqualSplitsButton.setEnabled(!busy);
@@ -1911,6 +1968,7 @@ void SplitSheetStudioEditor::updateStepButtons()
 {
     styleStepButton(songStepButton, currentStep == Step::song, palette);
     styleStepButton(contributorsStepButton, currentStep == Step::contributors, palette);
+    styleStepButton(timelineStepButton, currentStep == Step::timeline, palette);
     styleStepButton(reviewStepButton, currentStep == Step::review, palette);
 }
 
@@ -2066,8 +2124,16 @@ void SplitSheetStudioEditor::refreshReviewSummary()
     summary << "Contributors: " << juce::String(static_cast<int>(contributorRows.size())) << "\n";
     summary << "Writer total: " << formatPercent(writerTotal()) << "   |   Publisher total: " << formatPercent(publisherTotal()) << "\n";
     summary << "Signature flow: " << (inviteToggle.getToggleState() ? "Invite links" : "In-session drawn signatures") << "\n";
-    summary << "Contribution notes: " << juce::String(processor.getContributionTimeline().size())
-            << " (record only, not ownership)\n";
+    if (contributionTimelineFeatureEnabled || processor.getContributionTimeline().size() > 0)
+    {
+        summary << "Contribution notes: " << juce::String(processor.getContributionTimeline().size())
+                << " (record only, not ownership)\n";
+        for (const auto& entry : processor.getContributionTimeline().getEntries())
+        {
+            summary << "  " << entry.sessionTime << " · " << entry.contributor
+                    << " — " << entry.description << "\n";
+        }
+    }
     summary << "Typed signatures entered: ";
 
     int typedCount = 0;
@@ -2088,6 +2154,64 @@ void SplitSheetStudioEditor::refreshReviewSummary()
 void SplitSheetStudioEditor::refreshContributionTimelinePanel()
 {
     contributionTimelinePanel.syncFromStore(processor.getContributionTimeline());
+    refreshContributorChoicesForTimeline();
+    contributionTimelinePanel.setSuggestedMarkTime(processor.getSuggestedMarkTime());
+}
+
+void SplitSheetStudioEditor::refreshContributorChoicesForTimeline()
+{
+    juce::StringArray names;
+    for (const auto& row : contributorRows)
+    {
+        const auto legal = row->legalName->getText().trim();
+        const auto stage = row->stageName->getText().trim();
+        if (legal.isNotEmpty())
+            names.addIfNotAlreadyThere(legal);
+        if (stage.isNotEmpty())
+            names.addIfNotAlreadyThere(stage);
+        const auto role = row->role->getText().trim();
+        if (role.isNotEmpty())
+            names.addIfNotAlreadyThere(role);
+    }
+    contributionTimelinePanel.setContributorChoices(names);
+}
+
+void SplitSheetStudioEditor::setContributionTimelineFeatureEnabled(bool enabled)
+{
+    contributionTimelineFeatureEnabled = enabled;
+    if (!enabled && currentStep == Step::timeline)
+        currentStep = Step::review;
+    refreshViewState();
+}
+
+void SplitSheetStudioEditor::refreshFeatureFlagsFromServer()
+{
+    const auto token = processor.getAccessToken();
+    if (token.isEmpty())
+        return;
+
+    juce::Component::SafePointer<SplitSheetStudioEditor> safeThis(this);
+    processor.getApiClient().fetchMe(token, [safeThis](SplitSheetApiClient::MeResponse response)
+    {
+        if (safeThis == nullptr || !response.ok)
+            return;
+        safeThis->setContributionTimelineFeatureEnabled(response.contributionTimelineEnabled);
+    });
+}
+
+void SplitSheetStudioEditor::reloadFromProcessorState()
+{
+    applyTheme(themeFromKey(processor.getThemeKey()), false);
+    refreshContributionTimelinePanel();
+    refreshReviewSummary();
+    refreshViewState();
+}
+
+void SplitSheetStudioEditor::timerCallback()
+{
+    if (!contributionTimelineFeatureEnabled || currentStep != Step::timeline)
+        return;
+    contributionTimelinePanel.setSuggestedMarkTime(processor.getSuggestedMarkTime());
 }
 
 void SplitSheetStudioEditor::refreshSubmitState()
@@ -2125,19 +2249,25 @@ void SplitSheetStudioEditor::maybeGenerateBackendScreenshots()
         editor.switchStep(Step::song);
         editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-song.png"),
                                           screenshotSongWidth, screenshotSongHeight);
-        editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contribution-timeline.png"),
-                                          screenshotSongWidth, screenshotSongHeight);
 
         editor.switchStep(Step::contributors);
         editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contributors.png"),
                                           screenshotContributorsWidth, screenshotContributorsHeight);
+
+        editor.switchStep(Step::timeline);
+        editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contribution-timeline.png"),
+                                          screenshotSongWidth, screenshotSongHeight);
+        editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contribution-timeline-default.png"),
+                                          defaultEditorWidth, defaultEditorHeight);
+        editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contribution-timeline-compact.png"),
+                                          authedMinEditorWidth, timelineMinEditorHeight);
 
         editor.switchStep(Step::review);
         editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-review-send.png"),
                                           screenshotReviewWidth, screenshotReviewHeight);
 
         // Render real skins for marketing without recoloring product screenshots.
-        editor.switchStep(Step::song);
+        editor.switchStep(Step::timeline);
         for (const auto theme : { SplitSheetTheme::denim, SplitSheetTheme::speakeasy, SplitSheetTheme::plush })
         {
             editor.applyTheme(theme, false);
@@ -2156,6 +2286,10 @@ void SplitSheetStudioEditor::maybeGenerateBackendScreenshots()
             editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-compact.png"), authedMinEditorWidth, authedMinEditorHeight);
             editor.switchStep(Step::contributors);
             editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-contributors.png"), 1280, 1260);
+            editor.switchStep(Step::timeline);
+            editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-timeline.png"), 1280, 900);
+            editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-timeline-default.png"), defaultEditorWidth, defaultEditorHeight);
+            editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-timeline-compact.png"), authedMinEditorWidth, timelineMinEditorHeight);
             editor.switchStep(Step::review);
             editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-review.png"), 1280, 980);
             editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile(prefix + "-review-default.png"), defaultEditorWidth, defaultEditorHeight);
@@ -2182,8 +2316,9 @@ void SplitSheetStudioEditor::populateDemoScreenshotState()
     applyTheme(SplitSheetTheme::speakeasy, false);
     updateStatus("Signed in as Blak Marigold", palette.success);
 
-    songTitleEditor.setText("Midnight Rights Session", juce::dontSendNotification);
-    alternateTitleEditor.setText("Midnight Rights Session (Collab Mix)", juce::dontSendNotification);
+    contributionTimelineFeatureEnabled = true;
+    songTitleEditor.setText("Neon Alley After Hours", juce::dontSendNotification);
+    alternateTitleEditor.setText("Neon Alley After Hours (Collab Mix)", juce::dontSendNotification);
     dateEditor.setText("2026-08-24", juce::dontSendNotification);
     sessionLocationEditor.setText("Blak Marigold Studio", juce::dontSendNotification);
     iswcEditor.setText("T-123.456.789-Z", juce::dontSendNotification);
@@ -2374,7 +2509,8 @@ juce::var SplitSheetStudioEditor::buildSubmissionPayload() const
     root->setProperty("supersedesPrevious", supersedesPreviousToggle.getToggleState());
     root->setProperty("allPartiesAgree", allPartiesAgreeToggle.getToggleState());
     root->setProperty("collectSignaturesByInvite", inviteToggle.getToggleState());
-    root->setProperty("contributionTimeline", processor.getContributionTimeline().toJsonVar());
+    if (contributionTimelineFeatureEnabled)
+        root->setProperty("contributionTimeline", processor.getContributionTimeline().toJsonVar());
 
     juce::Array<juce::var> recipients;
     for (const auto& email : collectRecipientEmails())
