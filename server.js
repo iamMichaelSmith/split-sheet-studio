@@ -26,6 +26,8 @@ const { createContactService } = require("./services/contact-service");
 const { createEmailJourneyService, journeyEmail, JOURNEYS } = require("./services/email-journey-service");
 const { createCollaboratorService } = require("./services/collaborator-service");
 const { createBrandingService } = require("./services/branding-service");
+const { createLicenseAttachmentService } = require("./services/license-attachment-service");
+const { registerLicenseAttachmentRoutes, licenseAttachmentLocals } = require("./routes/license-attachments");
 const {
   buildQrDataUrl,
   buildQrPngBuffer,
@@ -167,6 +169,8 @@ const signerLinkTtlHours = Math.max(1, Number(process.env.SIGNER_LINK_TTL_HOURS 
 const signerReminderAfterHours = Math.max(1, Number(process.env.SIGNER_REMINDER_AFTER_HOURS || 24));
 const signerReminderIntervalMinutes = Math.max(5, Number(process.env.SIGNER_REMINDER_INTERVAL_MINUTES || 60));
 const automaticSignerReminders = String(process.env.AUTO_SIGNER_REMINDERS || "false").toLowerCase() === "true";
+const licenseAttachmentsEnabled = String(process.env.LICENSE_ATTACHMENTS_ENABLED || "false").toLowerCase() === "true";
+const licenseAttachmentsPrefix = String(process.env.LICENSE_ATTACHMENTS_PREFIX || "license-attachments").replace(/^\/+/, "").replace(/\/+$/, "");
 const analyticsMeasurementId = measurementIdFromEnv(process.env.GA_MEASUREMENT_ID);
 const analyticsLinkerDomains = [...new Set([rootDomain, `www.${rootDomain}`, appHost].filter(Boolean))];
 const analyticsDebug = String(process.env.GA_DEBUG || "").toLowerCase() === "true";
@@ -604,6 +608,20 @@ const brandingService = createBrandingService({
   dataDir,
   authService
 });
+const licenseAttachmentService = licenseAttachmentsEnabled
+  ? createLicenseAttachmentService({
+    databaseService,
+    dataDir,
+    storageMode: pdfStorageMode,
+    s3Client,
+    s3Bucket,
+    s3Region,
+    s3Prefix: licenseAttachmentsPrefix,
+    PutObjectCommand,
+    GetObjectCommand,
+    nowIso
+  })
+  : null;
 const launchStore = createLaunchStore({db:databaseService.client,provider:databaseService.provider,submissions:submissionStore});
 const billingService = createBillingService({stripe:stripeClient,auth:authService,store:launchStore,plans:PLAN_DEFINITIONS,priceId:stripePriceIdForPlan,baseUrl});
 const emailJourneyService = createEmailJourneyService({
@@ -4352,6 +4370,7 @@ app.get("/account", requireWebAuth, async (req, res) => {
     brandingNotice: String(req.query.branding || ""),
     approvedCollaborators,
     branding,
+    licenseAttachmentsEnabled,
     pricingUrl: "/pricing",
     splitSheetUrl: "/split-sheet",
     blogUrl: "/blog",
@@ -4907,6 +4926,22 @@ async function splitSheetRenderModel(req, overrides = {}) {
   };
 }
 
+registerLicenseAttachmentRoutes(app, {
+  enabled: licenseAttachmentsEnabled,
+  licenseAttachmentService,
+  loadSubmission,
+  saveSubmissionRow,
+  canAccessSplitSheet,
+  canReadSharedSplitSheet,
+  requireWebAuth,
+  requireApiAuth,
+  apiError,
+  nowIso,
+  appendAuditEvent,
+  authenticatedApiLimiter,
+  splitSheetPublicLimiter
+});
+
 app.get("/split-sheet", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
   const overrides = {};
   if (String(req.query.copyLastCrew || "") === "1") {
@@ -4976,6 +5011,7 @@ app.post("/split-sheet", splitSheetSubmitLimiter, requireWebAuth, async (req, re
       collectSignaturesByInvite: collectByInvite,
       emailResult,
       qr,
+      licenseAttachmentsEnabled,
       clearDraftKey: `splitSheetDraft.v2.${req.webUser.id}.${payload.revisionOfId || 'new'}`
     });
   } catch (error) {
@@ -5048,7 +5084,8 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     error: null,
-    success: null
+    success: null,
+    ...(await licenseAttachmentLocals(licenseAttachmentService, doc, { canDownload: true }))
   });
 });
 
@@ -5338,7 +5375,8 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     timeline: splitSignerTimeline(doc),
-    error: null
+    error: null,
+    ...(await licenseAttachmentLocals(licenseAttachmentService, doc, { canDownload: true }))
   };
 
   if (selected && selected.signedAt) {
@@ -6136,7 +6174,8 @@ app.get("/admin/split/:id", adminLimiter, requireAdmin, async (req, res) => {
     timeline,
     signerStats,
     revisionUrl: doc.status === "completed" ? revisionUrlFor(doc) : null,
-    banner: req.query.banner || ""
+    banner: req.query.banner || "",
+    ...(await licenseAttachmentLocals(licenseAttachmentService, doc, { canDownload: true }))
   });
 });
 

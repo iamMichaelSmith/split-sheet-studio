@@ -117,6 +117,9 @@
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>
               <a href="<%= pdfDownloadPath(doc) %>">Download</a>
+              <% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled && canManageSplitSheet(doc)) { %>
+                <a href="/split-sheet/<%= doc.id %>/license">License</a>
+              <% } %>
               <% if (canManageSplitSheet(doc) && typeof revisionPathFor === 'function' && revisionPathFor(doc)) { %>
                 <a href="<%= revisionPathFor(doc) %>">Create a revision</a>
               <% } %>

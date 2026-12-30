@@ -6,6 +6,7 @@
   <meta name="referrer" content="strict-origin">
   <title>Sign from QR | Split Sheet Studio</title>
   <link rel="stylesheet" href="/style.css?v=3">
+  <% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled) { %><link rel="stylesheet" href="/license-attachments.css"><% } %>
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -26,6 +27,12 @@
         <div><span class="small">Submission</span><strong><%= doc.id %></strong></div>
       </div>
     </div>
+
+    <% if (typeof licenseAttachment !== 'undefined' && licenseAttachment) { %>
+    <div class="card">
+      <%- include('partials/license-attachment-review', { licenseAttachment, signerToken: null, sessionToken: token || null, showDownload: true }) %>
+    </div>
+    <% } %>
 
     <div class="card">
       <h2>Proposed ownership</h2>

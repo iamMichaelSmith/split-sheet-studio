@@ -52,6 +52,9 @@
           <% } else { %>
             <a class="button-link button-link-secondary" href="<%= pdfHref %>">View PDF</a>
           <% } %>
+          <% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled) { %>
+            <a class="button-link button-link-secondary" href="/split-sheet/<%= id %>/license">Attach beat license</a>
+          <% } %>
           <a class="button-link button-link-secondary" href="/split-sheet">Create another</a>
         </div>
       <% } %>

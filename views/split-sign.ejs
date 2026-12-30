@@ -6,6 +6,7 @@
   <meta name="referrer" content="strict-origin">
   <title>Review and sign | Split Sheet Studio</title>
   <link rel="stylesheet" href="/style.css?v=3">
+  <% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled) { %><link rel="stylesheet" href="/license-attachments.css"><% } %>
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -27,6 +28,12 @@
       </div>
       <p class="small">Submission ID: <%= doc.id %></p>
     </div>
+
+    <% if (typeof licenseAttachment !== 'undefined' && licenseAttachment) { %>
+    <div class="card">
+      <%- include('partials/license-attachment-review', { licenseAttachment, signerToken: signer.signerToken || null, sessionToken: null, showDownload: true }) %>
+    </div>
+    <% } %>
 
     <div class="card">
       <h2>Proposed ownership</h2>
