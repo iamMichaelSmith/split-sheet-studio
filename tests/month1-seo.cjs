@@ -188,6 +188,8 @@ test("VST and DAW split sheet landing page keeps accurate product claims", async
     assert.match(text, /\$19/);
     assert.match(text, /\$190/);
     assert.match(text, /No Mac AU, Mac VST3, or Pro Tools AAX support/);
+    // The Windows plugin has writer and publisher share fields only.
+    assert.equal(/writer, publisher,? and master/i.test(text), false);
     assert.equal(/Mac AU plugin is available/i.test(text), false);
     assert.equal(/AAX support is included/i.test(text), false);
 

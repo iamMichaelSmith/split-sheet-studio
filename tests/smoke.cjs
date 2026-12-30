@@ -722,6 +722,11 @@ async function main() {
       if (!vstHtml.includes(expectedVstCopy)) throw new Error(`account VST tab missing marketing copy: ${expectedVstCopy}`);
     }
     if (vstHtml.includes('Download Windows installer')) throw new Error('Free account should not see plugin installer action');
+    if (!vstHtml.includes('class="skin-release-download" href="/pricing">Get Creator or Studio to download')) throw new Error('Free account skins CTA should link to pricing');
+    for (const key of ['creator', 'studio_pro']) {
+      const paidSkins = await require('ejs').renderFile(path.join(__dirname, '..', 'views', 'partials', 'new-skins.ejs'), { skinsSectionId: 'plugin-skins', currentPlan: { key } });
+      if (!paidSkins.includes('class="skin-release-download" href="/downloads/plugin/latest">Download Windows installer')) throw new Error(`${key} skins CTA should link to the plugin download`);
+    }
 
     const plansPage = await fetch(`http://127.0.0.1:${port}/account?tab=plans`, { headers: { cookie } });
     const plansHtml = await plansPage.text();
