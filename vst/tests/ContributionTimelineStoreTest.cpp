@@ -64,3 +64,4 @@ int main()
     std::printf("All contribution timeline store tests passed.\n");
     return EXIT_SUCCESS;
 }
+
