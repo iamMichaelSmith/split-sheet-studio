@@ -113,6 +113,18 @@
               <div class="stat-label">Song name</div>
               <b><%= songName %></b>
               <div class="small"><%= doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status %> · <%= doc.createdAt %> · ID <%= doc.id %></div>
+              <% const sharedExtras = (doc.payload?.contributors || []).filter((row) => row.managementContact || row.preferredCredits); %>
+              <% if (sharedExtras.length) { %>
+                <div class="small">
+                  <% sharedExtras.forEach(function(row){ %>
+                    <%= row.legalName || row.email %>:
+                    <% if (row.preferredCredits) { %>credits “<%= row.preferredCredits %>”<% } %>
+                    <% if (row.preferredCredits && row.managementContact) { %> · <% } %>
+                    <% if (row.managementContact) { %>mgmt <%= row.managementContact %><% } %>
+                    <br>
+                  <% }) %>
+                </div>
+              <% } %>
             </div>
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>

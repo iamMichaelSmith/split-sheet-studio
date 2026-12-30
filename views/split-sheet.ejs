@@ -64,8 +64,11 @@
         <button type="button" id="setProducer50" class="secondary-button">50% Producer / Split Rest</button>
         <button type="button" id="setAutoBalance" class="secondary-button">Auto-Balance to 100%</button>
         <button type="button" id="copyLastCrew" class="secondary-button">Copy Last Session's Crew</button>
+        <% if (typeof passportsEnabled !== 'undefined' && passportsEnabled && typeof ownerPassport !== 'undefined' && ownerPassport) { %>
+          <button type="button" id="fillFromPassport" class="secondary-button">Fill my card from passport</button>
+        <% } %>
       </div>
-      <p class="small">Tip: Add everyone who should approve the split. Approved collaborators appear in the selector after they sign a previous split sheet. Use presets so writer, publisher, and master totals hit 100% without mental math.</p>
+      <p class="small">Tip: Add everyone who should approve the split. Approved collaborators appear in the selector after they sign a previous split sheet. Use presets so writer, publisher, and master totals hit 100% without mental math.<% if (typeof passportsEnabled !== 'undefined' && passportsEnabled && typeof ownerPassport !== 'undefined' && ownerPassport) { %> Use your passport to fill your own contributor card.</p><% } else { %></p><% } %>
       <div class="row">
         <div><label for="collaboratorRosterSearch">Search saved roster</label><input id="collaboratorRosterSearch" type="search" placeholder="Filter by name, stage name, email, role, or PRO" data-draft-ignore="true"></div>
       </div>
@@ -132,6 +135,18 @@ const DRAFT_TTL_MS = 12 * 60 * 60 * 1000;
 let restoringDraft = true;
 const COLLABORATOR_FIELDS = ['legalName','stageName','role','address','phone','email','pro','ipi','publisherName','publisherIpi','typedSignatureName'];
 const INVITE_OPTIONAL_FIELDS = new Set(['legalName','role','address','phone','pro','ipi','publisherName','publisherIpi','proMode','ipiMode','publisherMode','proOther']);
+const OWNER_PASSPORT = <%- JSON.stringify((typeof ownerPassport !== 'undefined' && ownerPassport) ? {
+  legalName: ownerPassport.legalName || '',
+  stageName: ownerPassport.stageName || '',
+  role: ownerPassport.role || '',
+  address: ownerPassport.address || '',
+  phone: ownerPassport.phone || '',
+  email: ownerPassport.email || (user && user.email) || '',
+  pro: ownerPassport.pro || '',
+  ipi: ownerPassport.ipi || '',
+  publisherName: ownerPassport.publisherName || '',
+  publisherIpi: ownerPassport.publisherIpi || ''
+} : null).replace(/</g, '\\u003c') %>;
 const PRO_OPTIONS = <%- JSON.stringify(typeof PRO_OPTIONS !== 'undefined' && PRO_OPTIONS ? PRO_OPTIONS : [
   { value: "", label: "Select PRO", disabled: true },
   { value: "None", label: "Not registered with a PRO" },
@@ -380,6 +395,31 @@ function applyCollaboratorProfile(card, key){
   });
   if(window.ContributorFields) ContributorFields.hydrate(card, profile);
   const typed = card.querySelector('[name="typedSignatureName"]');
+  const previewId = typed?.id ? typed.id.replace('typed', 'typedPreview') : '';
+  const preview = previewId ? document.getElementById(previewId) : null;
+  if(preview) preview.textContent = typed?.value || 'First Last';
+  updateTotals();
+  saveDraft();
+}
+
+function fillMyCardFromPassport(){
+  if(!OWNER_PASSPORT) return;
+  const cards = Array.from(document.querySelectorAll('.contributor-card'));
+  if(!cards.length){ add(); }
+  const refreshed = Array.from(document.querySelectorAll('.contributor-card'));
+  const ownerEmail = String(OWNER_PASSPORT.email || '').trim().toLowerCase();
+  let card = refreshed.find((row) => String(row.querySelector('[name="email"]')?.value || '').trim().toLowerCase() === ownerEmail);
+  if(!card){
+    card = refreshed.find((row) => !String(row.querySelector('[name="email"]')?.value || '').trim()) || refreshed[0];
+  }
+  if(!card) return;
+  COLLABORATOR_FIELDS.forEach((name) => {
+    const node = card.querySelector(`[name="${name}"]`);
+    if(node && OWNER_PASSPORT[name] !== undefined && OWNER_PASSPORT[name] !== '') node.value = OWNER_PASSPORT[name];
+  });
+  if(window.ContributorFields) ContributorFields.hydrate(card, OWNER_PASSPORT);
+  const typed = card.querySelector('[name="typedSignatureName"]');
+  if(typed && !typed.value && OWNER_PASSPORT.legalName) typed.value = OWNER_PASSPORT.legalName;
   const previewId = typed?.id ? typed.id.replace('typed', 'typedPreview') : '';
   const preview = previewId ? document.getElementById(previewId) : null;
   if(preview) preview.textContent = typed?.value || 'First Last';
@@ -877,6 +917,8 @@ document.getElementById('setEqual').addEventListener('click', setEqualSplits);
 document.getElementById('setProducer50').addEventListener('click', setProducer50Splits);
 document.getElementById('setAutoBalance').addEventListener('click', setAutoBalanceSplits);
 document.getElementById('copyLastCrew').addEventListener('click', copyLastSessionCrew);
+const fillPassportBtn = document.getElementById('fillFromPassport');
+if(fillPassportBtn) fillPassportBtn.addEventListener('click', fillMyCardFromPassport);
 document.getElementById('clearDraftBtn').addEventListener('click', clearDraft);
 document.getElementById('savedCollaboratorManager').addEventListener('change', () => renderCollaboratorManager());
 document.getElementById('collaboratorRosterSearch').addEventListener('input', () => renderCollaboratorSelectors());

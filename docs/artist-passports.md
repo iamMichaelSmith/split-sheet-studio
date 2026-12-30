@@ -16,27 +16,28 @@ When unset or `false`, passport routes return 404 and signing pages omit passpor
 
 | Concept | Owner | Purpose |
 |---|---|---|
-| Artist / Producer Passport | The contributor (verified account) | Private reusable publishing details |
+| Artist / Producer Passport | The contributor (signed-in account) | Private reusable publishing details |
 | Approved collaborator roster | The sheet creator / studio | Contacts saved after invite/sign |
-| Remote invite signature | Capability token + consent | Agreement-specific signature |
+| Remote invite signature | Secure invite link + consent | Signature for that one sheet |
 
 Passports do **not** replace signatures or ownership agreement. Each sheet still collects review, typed name, drawn signature, and consent.
 
-## Verified identity
+## Who can use a passport
 
-A passport is bound to the contributor’s account email.
+A passport is tied to the email on your account.
 
-- When `REQUIRE_EMAIL_VERIFICATION=true`, the account must have `emailVerifiedAt` (or an OAuth provider).
-- When email verification is off for the deployment, a signed-in account is already trusted for product surfaces and can own a passport.
+- When email confirmation is required for the site, confirm your email (or sign in with Google) before saving a passport.
+- When confirmation is not required, any signed-in account can own a passport.
 
-Passwordless invite signing still works without an account: possession of the invite token proves identity for that one sheet. It does **not** unlock passport read/write. After signing, the success page offers saving details into a passport once the contributor signs in with the matching account email.
+You can still sign an invite without an account. That invite only covers that one sheet. It does not open your passport. After you sign, you can save those details to a passport once you sign in with the same email.
 
 ## Privacy guarantees
 
-- Only the passport owner can read their passport (`GET /account/passport`, `GET /api/passport`).
-- There is no studio-facing email search that reveals whether a passport exists.
-- `GET /api/passport/lookup?email=…` always returns **404** with `{ available: false, reason: "passport_lookup_not_permitted" }` whether or not a passport exists.
-- Per session, the owner chooses which fields to share via `POST /split-sheet/sign/:id/:token/passport-share`. Only selected fields are copied into the unsigned contributor slot. A share grant is recorded for audit.
+- Only you can open your passport (`GET /account/passport`, `GET /api/passport`).
+- Studios cannot search by email to see whether someone has a passport.
+- `GET /api/passport/lookup?email=…` always returns **404** with the same body whether a passport exists or not.
+- On each session you choose which details to share. Only those details are copied into that sheet. A share grant is recorded after a successful update.
+- Signed-out invite pages show a generic “Use my passport” sign-in. Login redirects go through `/account/passport-resume` so the invite token never appears in login URLs or analytics.
 
 ## Routes
 
@@ -45,19 +46,23 @@ Web (flag on):
 - `GET /account/passport` — manage passport
 - `POST /account/passport` — create/update
 - `POST /account/passport/delete` — delete
-- `POST /account/passport/save-from-signature` — copy signed invite details into passport
-- `POST /split-sheet/sign/:id/:token/passport-share` — approve share into unsigned invite
+- `POST /account/passport/save-from-signature` — merge signed details into passport
+- `GET /account/passport-resume` — opaque return after login/signup
+- `POST /split-sheet/sign/:id/:token/passport-share` — share into an invite
+- `POST /split-sheet/sign/:id/:token/passport-resume` — stash invite context, then login/signup
+- `POST /split-sheet/qr/:id/:token/passport-share` — share into a QR slot
+- `POST /split-sheet/qr/:id/:token/passport-resume` — stash QR context, then login/signup
 
 API:
 
 - `GET /api/passport` — owner-only JSON
-- `GET /api/passport/lookup` — enumeration sink (always 404)
+- `GET /api/passport/lookup` — always 404 (same response either way)
 
 ## Schema (additive)
 
 Tables created with `CREATE TABLE IF NOT EXISTS` on both SQLite and PostgreSQL:
 
-- `artist_passports` — one row per verified user
+- `artist_passports` — one row per user
 - `passport_share_grants` — per-session field approvals
 
 No destructive migrations. Compatible with the released Windows client (new endpoints are additive; existing collaborator API unchanged).
@@ -69,4 +74,6 @@ No destructive migrations. Compatible with the released Windows client (new endp
 - `views/passport/manage.ejs`
 - `views/partials/passport-share-offer.ejs`
 - `views/partials/passport-save-cta.ejs`
+- `views/partials/passport-shared-extras.ejs`
 - `tests/passports.cjs`
+- `tests/browser-passports.cjs`

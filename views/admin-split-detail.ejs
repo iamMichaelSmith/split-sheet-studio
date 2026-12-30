@@ -77,6 +77,8 @@
               <div class="small timeline-meta"><%= row.role %> · <%= row.email %></div>
               <div class="small">Writer <%= row.writerShare %>% · Publisher <%= row.publisherShare %>%</div>
               <% if (doc.payload.rightsScope === 'master' || doc.payload.rightsScope === 'composition-and-master') { %><div class="small">Master <%= row.masterShare %>%</div><% } %>
+              <% if (row.preferredCredits) { %><div class="small">Preferred credits: <b><%= row.preferredCredits %></b></div><% } %>
+              <% if (row.managementContact) { %><div class="small">Management contact: <b><%= row.managementContact %></b></div><% } %>
             </div>
             <div><span class="pill <%= pillClass %>"><%= row.status %></span></div>
           </div>

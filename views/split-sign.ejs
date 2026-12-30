@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="referrer" content="strict-origin">
   <title>Review and sign | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css?v=5">
+  <link rel="stylesheet" href="/style.css?v=6">
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -52,6 +52,7 @@
     <% if (success) { %><div class="card banner"><b><%= success %></b></div><% } %>
 
     <%- include('partials/passport-share-offer') %>
+    <%- include('partials/passport-shared-extras') %>
 
     <form method="post" class="card signer-form" id="signerForm">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
@@ -102,7 +103,18 @@
     const input=document.getElementById('signatureData');
     const hint=document.getElementById('sig-hint');
     const form=document.getElementById('signerForm');
-    if (window.ContributorFields) ContributorFields.bindAll();
+    if (window.ContributorFields) {
+      ContributorFields.bindAll();
+      const signerForm = document.getElementById('signerForm');
+      if (signerForm) {
+        ContributorFields.hydrate(signerForm, {
+          pro: <%- JSON.stringify(signer.pro || '') %>,
+          ipi: <%- JSON.stringify(signer.ipi || '') %>,
+          publisherName: <%- JSON.stringify(signer.publisherName || '') %>,
+          publisherIpi: <%- JSON.stringify(signer.publisherIpi || '') %>
+        });
+      }
+    }
     if (typeof SignaturePad === 'undefined') {
       hint.textContent = 'Signature tool failed to load. Refresh the page.';
     } else {

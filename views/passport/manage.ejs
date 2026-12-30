@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Artist / Producer Passport | Split Sheet Studio</title>
-  <link rel="stylesheet" href="/style.css?v=5">
+  <link rel="stylesheet" href="/style.css?v=6">
   <script nonce="<%= cspNonce %>" src="/site-controls.js" defer></script>
   <script nonce="<%= cspNonce %>" src="/js/contributor-fields.js" defer></script>
   <%- include('../partials/analytics') %>
@@ -17,7 +17,7 @@
         <%- include('../partials/app-logo') %>
         <div class="stat-label">Private reusable profile</div>
         <h1>Artist / Producer Passport</h1>
-        <p class="small">Your publishing details stay private until you approve sharing them for a specific session. Signatures and consent are still collected on each agreement.</p>
+        <p class="small">Save your publishing details once. On each new session, choose what to share before you sign.</p>
       </div>
       <div class="vault-actions">
         <a class="button-link button-link-secondary" href="/account">Back to account</a>
@@ -26,24 +26,26 @@
     </div>
 
     <% if (notice === "saved") { %>
-      <div class="card banner"><b>Passport saved.</b> Only you can read it until you share selected details on an invite.</div>
+      <div class="card banner"><b>Passport saved.</b> Only you can see it until you share selected details on a session.</div>
     <% } else if (notice === "saved_from_signature") { %>
-      <div class="card banner"><b>Passport updated from your signed details.</b> Next session you can approve which fields to reuse.</div>
+      <div class="card banner"><b>Passport updated from your signed details.</b> Next session you can choose what to reuse.</div>
     <% } else if (notice === "deleted") { %>
-      <div class="card legal-note">Passport deleted from this account.</div>
+      <div class="card legal-note">Passport removed from this account.</div>
     <% } else if (notice === "missing") { %>
-      <div class="card form-error"><b>Could not find a matching signed invite for this account.</b></div>
+      <div class="card form-error"><b>We could not find a matching signed invite for this account.</b></div>
+    <% } else if (notice === "verify") { %>
+      <div class="card legal-note"><b>Confirm your email</b> on this account, then try saving again.</div>
     <% } %>
     <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
 
     <section class="card passport-hero">
       <div class="stat-label">How it works</div>
-      <h2>Save once. Approve per session.</h2>
-      <p class="small">Studios keep a separate approved collaborator roster after you sign. Your passport is yours — email lookups never reveal whether one exists.</p>
+      <h2>Save once. Share only when you choose.</h2>
+      <p class="small">Studios keep their own contact list after someone signs. Your passport is yours — private until you approve details for a session.</p>
       <ul class="passport-points small">
-        <li>Verified account email is required (invite links alone prove identity for one sheet).</li>
-        <li>On each invite, choose which details to share before you sign.</li>
-        <li>Ownership percentages and signatures stay agreement-specific.</li>
+        <li>Use the same account email you sign with so your passport can fill the next invite or QR slot.</li>
+        <li>On each session, pick which details to share before you sign.</li>
+        <li>Percentages and signatures are still agreed on that sheet alone.</li>
       </ul>
     </section>
 
@@ -72,7 +74,7 @@
         <div>
           <label>Email</label>
           <input type="email" value="<%= user.email %>" readonly>
-          <p class="small field-hint">Locked to your verified account identity.</p>
+          <p class="small field-hint">Tied to this account so only you can open the passport.</p>
         </div>
         <div>
           <label for="passport-role">Preferred role</label>
@@ -103,25 +105,25 @@
     </form>
 
     <% if (passport) { %>
-      <form method="post" action="/account/passport/delete" class="card" data-confirm="Delete your Artist / Producer Passport? This cannot be undone.">
-        <div class="stat-label">Danger zone</div>
+      <form method="post" action="/account/passport/delete" class="card" data-confirm="Remove your Artist / Producer Passport? This cannot be undone.">
+        <div class="stat-label">Remove</div>
         <h2>Delete passport</h2>
-        <p class="small">Removes your reusable profile. Past signed sheets and studio collaborator rosters are not changed.</p>
+        <p class="small">Removes your reusable profile. Past signed sheets and studio contact lists are not changed.</p>
         <button class="secondary-button" type="submit">Delete passport</button>
       </form>
     <% } %>
 
     <% if (shares && shares.length) { %>
       <section class="card">
-        <div class="stat-label">Your session approvals</div>
-        <h2>Recent share grants</h2>
-        <p class="small">Each grant records which fields you approved for one split sheet. Signatures remain on that agreement.</p>
+        <div class="stat-label">Recent sessions</div>
+        <h2>What you shared</h2>
+        <p class="small">A quick record of which details you approved for each sheet. Signatures stay on that agreement.</p>
         <% shares.forEach(function(share){ %>
           <div class="timeline-item">
             <div class="timeline-top">
               <div>
-                <b>Sheet <%= share.submissionId %></b>
-                <div class="small">Approved <%= share.approvedAt %></div>
+                <b>Session <%= share.submissionId %></b>
+                <div class="small">Approved <%= share.approvedAt ? String(share.approvedAt).slice(0, 10) : '' %></div>
                 <div class="small">Shared: <%= (share.sharedFields || []).map(function(key){ return fieldLabels[key] || key; }).join(', ') || 'none' %></div>
               </div>
             </div>

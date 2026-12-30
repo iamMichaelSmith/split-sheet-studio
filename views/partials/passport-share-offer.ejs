@@ -1,14 +1,20 @@
 <% if (typeof passportOffer !== 'undefined' && passportOffer && passportOffer.enabled) { %>
+  <% const checkedDefaults = passportOffer.previouslySharedFields && passportOffer.previouslySharedFields.length
+      ? passportOffer.previouslySharedFields
+      : (passportOffer.defaultCheckedFields || []); %>
   <% if (passportOffer.available) { %>
     <section class="card passport-share-card">
       <div class="stat-label">Your passport</div>
       <h2>Share selected details for this session</h2>
-      <p class="small">Only the fields you check are copied into this unsigned invite. The studio cannot browse your passport. You still review splits and sign this agreement separately.</p>
-      <form method="post" action="/split-sheet/sign/<%= doc.id %>/<%= signer.signerToken %>/passport-share" class="passport-share-form">
+      <p class="small">Only the boxes you leave checked are filled into this sheet. Everything else stays private. You still review the splits and sign separately.</p>
+      <form method="post" action="<%= passportOffer.shareAction || ('/split-sheet/sign/' + doc.id + '/' + signer.signerToken + '/passport-share') %>" class="passport-share-form">
+        <% if (typeof slotIndex !== 'undefined') { %>
+          <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
+        <% } %>
         <div class="passport-share-grid">
           <% (passportOffer.shareableFields || []).forEach(function(key){ %>
             <label class="passport-share-option">
-              <input type="checkbox" name="shareField" value="<%= key %>" checked>
+              <input type="checkbox" name="shareField" value="<%= key %>"<%= checkedDefaults.includes(key) ? ' checked' : '' %>>
               <span>
                 <strong><%= (passportOffer.fieldLabels && passportOffer.fieldLabels[key]) || key %></strong>
                 <span class="small"><%= passportOffer.passport[key] %></span>
@@ -17,15 +23,36 @@
           <% }) %>
         </div>
         <% if (!(passportOffer.shareableFields || []).length) { %>
-          <p class="small">Your passport has no shareable details yet. <a href="<%= passportOffer.manageUrl || '/account/passport' %>">Update passport</a></p>
+          <p class="small">Your passport is empty. <a href="<%= passportOffer.manageUrl || '/account/passport' %>">Add your details</a></p>
         <% } else { %>
-          <button type="submit">Apply selected passport details</button>
+          <button type="submit">Apply selected details</button>
           <a class="button-link button-link-secondary" href="<%= passportOffer.manageUrl || '/account/passport' %>">Edit passport</a>
         <% } %>
       </form>
     </section>
+  <% } else if (passportOffer.reason === 'signed_out') { %>
+    <section class="card passport-share-card">
+      <div class="stat-label">Your passport</div>
+      <h2>Use my passport</h2>
+      <p class="small"><%= passportOffer.message %></p>
+      <% if (passportOffer.resumeAction) { %>
+        <form method="post" action="<%= passportOffer.resumeAction %>" class="passport-share-form">
+          <% if (typeof slotIndex !== 'undefined') { %>
+            <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
+          <% } %>
+          <input type="hidden" name="intent" value="share">
+          <button type="submit" name="auth" value="login">Sign in</button>
+          <button type="submit" name="auth" value="signup" class="secondary-button">Create account</button>
+        </form>
+      <% } %>
+    </section>
   <% } else if (passportOffer.reason === 'verify_email') { %>
-    <div class="card legal-note"><b>Passport locked.</b> <%= passportOffer.message %></div>
+    <div class="card legal-note"><b>Almost there.</b> <%= passportOffer.message %></div>
+  <% } else if (passportOffer.reason === 'email_mismatch') { %>
+    <div class="card legal-note">
+      <b>Wrong account.</b> <%= passportOffer.message %>
+      <form method="post" action="/logout" style="margin-top:12px"><button type="submit" class="secondary-button">Sign out</button></form>
+    </div>
   <% } else if (passportOffer.reason === 'no_passport') { %>
     <div class="card legal-note"><b>No passport yet.</b> <%= passportOffer.message %> <a href="<%= passportOffer.manageUrl || '/account/passport' %>">Open passport</a></div>
   <% } %>

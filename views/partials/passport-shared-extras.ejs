@@ -1,0 +1,12 @@
+<% if (signer && (signer.managementContact || signer.preferredCredits)) { %>
+  <div class="card legal-note passport-shared-extras">
+    <div class="stat-label">Also shared for this session</div>
+    <% if (signer.preferredCredits) { %>
+      <p class="small"><b>Preferred credits:</b> <%= signer.preferredCredits %></p>
+    <% } %>
+    <% if (signer.managementContact) { %>
+      <p class="small"><b>Management contact:</b> <%= signer.managementContact %></p>
+    <% } %>
+    <p class="small">These stay on this sheet for the studio. They are not part of the drawn signature.</p>
+  </div>
+<% } %>

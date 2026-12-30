@@ -81,6 +81,39 @@ test('passport service privacy helpers and dual-sqlite persistence', async () =>
     /Select at least one/
   );
 
+  const merged = await service.upsertOwnedPassport({
+    ownerUserId: 'user-1',
+    verifiedEmail: 'nova@example.test',
+    merge: true,
+    passport: {
+      legalName: 'Nova Blake',
+      stageName: '',
+      pro: 'BMI',
+      managementContact: '',
+      preferredCredits: 'N0VA'
+    }
+  });
+  assert.equal(merged.stageName, 'N0VA', 'merge keeps existing non-blank values');
+  assert.equal(merged.pro, 'BMI');
+  assert.equal(merged.managementContact, 'mgr@example.test');
+  assert.equal(merged.preferredCredits, 'N0VA');
+
+  const applied = service.applyShareToContributor(
+    { legalName: 'Keep Prefill', phone: '555', passportSharedFields: ['legalName', 'phone'] },
+    { sharedProfile: { legalName: 'Nova Blake' }, sharedFields: ['legalName'] }
+  );
+  assert.equal(applied.legalName, 'Nova Blake');
+  assert.equal(applied.phone, '', 'unchecked previously shared field is cleared');
+  assert.deepEqual(applied.passportSharedFields, ['legalName']);
+
+  const preserved = service.preservePassportExtras(
+    { managementContact: 'mgr@example.test', preferredCredits: 'Nova Blake', legalName: 'Old' },
+    { legalName: 'Nova Blake', pro: 'ASCAP' }
+  );
+  assert.equal(preserved.managementContact, 'mgr@example.test');
+  assert.equal(preserved.preferredCredits, 'Nova Blake');
+  assert.equal(preserved.legalName, 'Nova Blake');
+
   assert.equal(await service.deleteOwnedPassport('user-1'), true);
   assert.equal(await service.getOwnedPassport('user-1'), null);
   if (typeof database.close === 'function') await database.close();
@@ -302,6 +335,10 @@ test('passport HTTP: feature flag, CSRF forms, share approval, no email enumerat
     const signHtml = await signPage.text();
     assert.match(signHtml, /Share selected details for this session/);
     assert.match(signHtml, /Rivers Publishing|BMI|Kai Rivers/);
+    // Sensitive optional fields stay unchecked until the artist opts in.
+    assert.doesNotMatch(signHtml, /value="phone"[^>]*checked|checked[^>]*value="phone"/);
+    assert.doesNotMatch(signHtml, /value="address"[^>]*checked|checked[^>]*value="address"/);
+    assert.doesNotMatch(signHtml, /value="managementContact"[^>]*checked|checked[^>]*value="managementContact"/);
 
     const shareFields = ['legalName', 'stageName', 'pro', 'ipi', 'publisherName', 'publisherIpi', 'managementContact', 'preferredCredits', 'role'];
     const shareBody = new URLSearchParams();
@@ -329,9 +366,53 @@ test('passport HTTP: feature flag, CSRF forms, share approval, no email enumerat
     assert.match(afterHtml, /value="Kai Rivers"/);
     assert.match(afterHtml, /value="KAI"/);
     assert.match(afterHtml, /name="pro"[^>]*value="BMI"|value="BMI"/);
+    assert.match(afterHtml, /Preferred credits|Management contact/);
+    assert.match(afterHtml, /team@kai\.example|Kai Rivers/);
 
-    const checksumMatch = afterHtml.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
-      || afterHtml.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+    // Signed-out invite shows the same generic CTA (before signing).
+    const signedOut = await fetch(`${app.baseUrl}/split-sheet/sign/${sheetId}/${signerToken}`);
+    const signedOutHtml = await signedOut.text();
+    assert.match(signedOutHtml, /Use my passport/i);
+    assert.doesNotMatch(signedOutHtml, /No passport yet|Share selected details for this session/);
+
+    const resume = await form(`/split-sheet/sign/${sheetId}/${signerToken}/passport-resume`, {
+      intent: 'share',
+      auth: 'login'
+    });
+    assert.equal(resume.status, 302);
+    const resumeLocation = resume.headers.get('location') || '';
+    assert.match(resumeLocation, /\/login\?next=/);
+    assert.match(resumeLocation, /passport-resume/);
+    assert.doesNotMatch(resumeLocation, new RegExp(signerToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+    // Uncheck management contact and re-apply — previously shared value should clear.
+    const reShareBody = new URLSearchParams();
+    for (const field of shareFields.filter((key) => key !== 'managementContact')) reShareBody.append('shareField', field);
+    const reShare = await fetch(`${app.baseUrl}/split-sheet/sign/${sheetId}/${signerToken}/passport-share`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: app.baseUrl,
+        cookie: artist.cookie
+      },
+      body: reShareBody
+    });
+    assert.equal(reShare.status, 302);
+    const cleared = await fetch(
+      (reShare.headers.get('location') || '').startsWith('http')
+        ? reShare.headers.get('location')
+        : `${app.baseUrl}${reShare.headers.get('location')}`,
+      { headers: { cookie: artist.cookie } }
+    );
+    const clearedHtml = await cleared.text();
+    // Passport preview may still list the value; the sheet extras must not keep it after uncheck.
+    assert.doesNotMatch(clearedHtml, /Management contact:<\/b>\s*team@kai\.example/);
+    assert.match(clearedHtml, /value="managementContact">/);
+    assert.doesNotMatch(clearedHtml, /value="managementContact" checked/);
+
+    const checksumMatch = clearedHtml.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+      || clearedHtml.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
     assert.ok(checksumMatch);
 
     const signed = await form(`/split-sheet/sign/${sheetId}/${signerToken}`, {
@@ -353,6 +434,8 @@ test('passport HTTP: feature flag, CSRF forms, share approval, no email enumerat
     const successHtml = await signed.text();
     assert.ok([200, 302].includes(signed.status), successHtml.slice(0, 500));
     assert.match(successHtml, /Save these details to your passport|Signature Submitted/);
+    assert.match(successHtml, /Preferred credits/);
+
     // Let fire-and-forget mail / collaborator notify settle before suite teardown closes SMTP.
     await new Promise((resolve) => setTimeout(resolve, 200));
   });

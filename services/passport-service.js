@@ -18,6 +18,23 @@ const PASSPORT_FIELD_KEYS = [
 
 const SHAREABLE_FIELD_KEYS = PASSPORT_FIELD_KEYS.filter((key) => key !== "email");
 
+/** Checked by default on share UI. Sensitive contact fields stay opt-in. */
+const DEFAULT_CHECKED_SHARE_FIELDS = [
+  "legalName",
+  "stageName",
+  "role",
+  "pro",
+  "ipi",
+  "publisherName",
+  "publisherIpi",
+  "preferredCredits"
+];
+
+const SENSITIVE_SHARE_FIELDS = ["phone", "address", "managementContact"];
+
+/** Contributor extras kept on the sheet but not collected by the basic sign form. */
+const PASSPORT_EXTRA_FIELDS = ["managementContact", "preferredCredits"];
+
 function normalizeEmail(value) {
   return String(value || "").trim().toLowerCase();
 }
@@ -476,17 +493,34 @@ function createPassportService({ db, provider = "sqlite" }) {
       return { available: false, reason: "passport_lookup_not_permitted" };
     },
 
-    async upsertOwnedPassport({ ownerUserId, verifiedEmail, passport }) {
+    async upsertOwnedPassport({ ownerUserId, verifiedEmail, passport, merge = false }) {
       if (!ownerUserId || !verifiedEmail) return null;
-      const normalized = normalizePassport({
+      const incoming = normalizePassport({
         ...passport,
         email: verifiedEmail
       });
-      if (!normalizeEmail(normalized.email)) return null;
-      if (!emailsMatchConstantTime(normalized.email, verifiedEmail)) return null;
+      if (!normalizeEmail(incoming.email)) return null;
+      if (!emailsMatchConstantTime(incoming.email, verifiedEmail)) return null;
+      let next = incoming;
+      if (merge) {
+        const existing = await adapter.getByOwnerUserId(ownerUserId);
+        if (existing) {
+          next = normalizePassport({
+            ...existing,
+            ...Object.fromEntries(
+              Object.entries(incoming).map(([key, value]) => {
+                if (key === "email") return [key, verifiedEmail];
+                const text = String(value || "").trim();
+                return [key, text ? text : existing[key]];
+              })
+            ),
+            email: verifiedEmail
+          });
+        }
+      }
       return adapter.upsertPassport({
         ownerUserId,
-        passport: normalized
+        passport: next
       });
     },
 
@@ -495,27 +529,88 @@ function createPassportService({ db, provider = "sqlite" }) {
       return adapter.deletePassport(ownerUserId);
     },
 
-    async approveShare({ ownerUserId, submissionId, recipientOwnerUserId, sharedFields }) {
-      if (!ownerUserId || !submissionId) return null;
+    /**
+     * Prepare a share payload without writing a grant. Call recordShareGrant only after
+     * the contributor slot update succeeds.
+     */
+    async prepareShare({ ownerUserId, sharedFields }) {
+      if (!ownerUserId) return null;
       const passport = await adapter.getByOwnerUserId(ownerUserId);
       if (!passport) return null;
       const keys = sanitizeSharedFieldKeys(sharedFields);
       if (!keys.length) {
-        const error = new Error("Select at least one passport detail to share for this session.");
+        const error = new Error("Select at least one detail to share for this session.");
         error.statusCode = 400;
         throw error;
       }
-      const grant = await adapter.createShareGrant({
-        passportId: passport.id,
+      return {
+        passport,
+        sharedFields: keys,
+        sharedProfile: pickSharedFields(passport, keys)
+      };
+    },
+
+    async recordShareGrant({ ownerUserId, submissionId, recipientOwnerUserId, sharedFields, passportId }) {
+      if (!ownerUserId || !submissionId || !passportId) return null;
+      return adapter.createShareGrant({
+        passportId,
         ownerUserId,
         submissionId,
         recipientOwnerUserId: recipientOwnerUserId || null,
-        sharedFields: keys
+        sharedFields: sanitizeSharedFieldKeys(sharedFields)
+      });
+    },
+
+    async approveShare({ ownerUserId, submissionId, recipientOwnerUserId, sharedFields }) {
+      const prepared = await this.prepareShare({ ownerUserId, sharedFields });
+      if (!prepared) return null;
+      const grant = await this.recordShareGrant({
+        ownerUserId,
+        submissionId,
+        recipientOwnerUserId,
+        sharedFields: prepared.sharedFields,
+        passportId: prepared.passport.id
       });
       return {
         grant,
-        sharedProfile: pickSharedFields(passport, keys)
+        sharedProfile: prepared.sharedProfile,
+        sharedFields: prepared.sharedFields
       };
+    },
+
+    applyShareToContributor(contributor = {}, { sharedProfile = {}, sharedFields = [] } = {}) {
+      const next = { ...contributor };
+      const selected = sanitizeSharedFieldKeys(sharedFields);
+      const previouslyShared = Array.isArray(contributor.passportSharedFields)
+        ? sanitizeSharedFieldKeys(contributor.passportSharedFields)
+        : [];
+      for (const key of SHAREABLE_FIELD_KEYS) {
+        if (selected.includes(key)) {
+          next[key] = sharedProfile[key] ?? "";
+        } else if (previouslyShared.includes(key)) {
+          // Unchecked fields remove anything previously applied from a passport share.
+          next[key] = "";
+        }
+      }
+      next.passportSharedFields = selected;
+      next.passportShareApprovedAt = nowIso();
+      return next;
+    },
+
+    preservePassportExtras(contributor = {}, profileInput = {}) {
+      const next = { ...contributor, ...profileInput };
+      for (const key of PASSPORT_EXTRA_FIELDS) {
+        if (!Object.prototype.hasOwnProperty.call(profileInput, key)) {
+          next[key] = contributor[key] || "";
+        }
+      }
+      if (Array.isArray(contributor.passportSharedFields)) {
+        next.passportSharedFields = contributor.passportSharedFields;
+      }
+      if (contributor.passportShareApprovedAt) {
+        next.passportShareApprovedAt = contributor.passportShareApprovedAt;
+      }
+      return next;
     },
 
     listOwnedShares(ownerUserId) {
@@ -533,6 +628,9 @@ function createPassportService({ db, provider = "sqlite" }) {
 module.exports = {
   PASSPORT_FIELD_KEYS,
   SHAREABLE_FIELD_KEYS,
+  DEFAULT_CHECKED_SHARE_FIELDS,
+  SENSITIVE_SHARE_FIELDS,
+  PASSPORT_EXTRA_FIELDS,
   createPassportService,
   normalizePassport,
   pickSharedFields,
