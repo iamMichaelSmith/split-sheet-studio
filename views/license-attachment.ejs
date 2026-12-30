@@ -16,7 +16,7 @@
         <%- include('partials/app-logo') %>
         <div class="stat-label">License packet</div>
         <h1>Beat license &amp; producer agreement</h1>
-        <p class="small">Record the existing deal next to <b><%= songTitle %></b>. Conflict flags are advisory only — they never change ownership percentages.</p>
+        <p class="small">Record existing deals next to <b><%= songTitle %></b>. A sheet may hold one beat license and one producer agreement. Conflict flags are advisory only.</p>
       </div>
       <div class="small">
         <% if (typeof user !== 'undefined' && user) { %>Signed in as <b><%= user.displayName %></b><br><% } %>
@@ -36,20 +36,22 @@
     <% if (notice) { %><div class="card banner"><b><%= notice %></b></div><% } %>
     <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
 
-    <% if (attachment && attachment.conflicts && attachment.conflicts.length) { %>
-      <%- include('partials/license-conflict-flags', { conflicts: attachment.conflicts }) %>
+    <% if (attachments && attachments.length) { %>
+      <div class="card">
+        <h2>Attached documents</h2>
+        <%- include('partials/license-attachment-review', { licenseAttachments: attachments, signerToken: null, showDownload: true }) %>
+      </div>
     <% } %>
 
     <% if (frozen) { %>
       <div class="card legal-note">
         <h2>Locked license record</h2>
-        <p class="small">This sheet already has signatures or is finalized. The attached file and recorded terms cannot be swapped silently. Create a revision if the license packet must change.</p>
-        <%- include('partials/license-attachment-review', { licenseAttachment: attachment, signerToken: null, sessionToken: null, showDownload: true }) %>
+        <p class="small">This sheet already has signatures or is finalized. Attached files and recorded terms cannot be swapped silently. Create a revision if the license packet must change.</p>
       </div>
     <% } else { %>
       <form method="post" action="/split-sheet/<%= doc.id %>/license" class="card license-attachment-form" id="licenseAttachmentForm" autocomplete="on">
-        <h2>Record license terms</h2>
-        <p class="small">Upload the original document and capture the deal points artists and producers usually need before release.</p>
+        <h2>Add or update one document</h2>
+        <p class="small">Save each document type separately. Upload the original file and capture the deal points artists and producers usually need before release.</p>
 
         <div class="row">
           <div>
@@ -105,7 +107,7 @@
         <input type="hidden" name="dataUrl" id="licenseDataUrl" value="">
         <input type="hidden" name="filename" id="licenseFilename" value="">
         <% if (attachment && attachment.hasFile) { %>
-          <p class="small">Current file: <b><%= attachment.originalFilename %></b> · leave blank to keep it.</p>
+          <p class="small">Current file for this type: <b><%= attachment.originalFilename %></b> · leave blank to keep it.</p>
         <% } %>
 
         <div class="home-actions">

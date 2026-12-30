@@ -4,7 +4,6 @@ const path = require("path");
 const { nanoid } = require("nanoid");
 
 const DOCUMENT_TYPES = new Set(["beat_license", "producer_agreement"]);
-const EXCLUSIVITY_VALUES = new Set(["exclusive", "nonexclusive"]);
 const ALLOWED_MIME = new Set(["application/pdf", "image/png", "image/jpeg"]);
 const EXT_BY_MIME = {
   "application/pdf": ".pdf",
@@ -12,14 +11,6 @@ const EXT_BY_MIME = {
   "image/jpeg": ".jpg"
 };
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-
-function parseJson(value, fallback) {
-  try {
-    return value ? JSON.parse(value) : fallback;
-  } catch {
-    return fallback;
-  }
-}
 
 function detectMimeFromBuffer(buffer) {
   if (!buffer || buffer.length < 4) return "";
@@ -139,11 +130,53 @@ function attachmentToRow(attachment) {
   };
 }
 
-function createSqliteAdapter(db) {
+function attachmentFingerprint(attachment = {}) {
+  return {
+    id: String(attachment.id || ""),
+    documentType: String(attachment.documentType || ""),
+    exclusivity: String(attachment.exclusivity || ""),
+    producerCredit: String(attachment.producerCredit || ""),
+    producerFee: String(attachment.producerFee || ""),
+    masterParticipation: attachment.masterParticipation == null ? null : Number(attachment.masterParticipation),
+    publishingAllocation: attachment.publishingAllocation == null ? null : Number(attachment.publishingAllocation),
+    sampleRestrictions: String(attachment.sampleRestrictions || ""),
+    licenseExpiration: String(attachment.licenseExpiration || ""),
+    usageRestrictions: String(attachment.usageRestrictions || ""),
+    contentSha256: String(attachment.contentSha256 || "")
+  };
+}
+
+function licensePacketChecksum(attachments = []) {
+  const list = (Array.isArray(attachments) ? attachments : [])
+    .filter(Boolean)
+    .map(attachmentFingerprint)
+    .sort((a, b) => String(a.documentType).localeCompare(String(b.documentType)) || String(a.id).localeCompare(String(b.id)));
+  return crypto.createHash("sha256").update(JSON.stringify(list)).digest("hex");
+}
+
+function assertClientSawCurrentLicensePacket(attachments = [], submittedChecksum = "") {
+  const expected = licensePacketChecksum(attachments);
+  const seen = String(submittedChecksum || "").trim();
+  if (!seen) {
+    const error = new Error("Reload the signing page and try again. Attached license terms must be confirmed before signing.");
+    error.code = "LICENSE_VERSION_REQUIRED";
+    error.statusCode = 409;
+    throw error;
+  }
+  if (seen !== expected) {
+    const error = new Error("The attached license or producer agreement changed since this page was opened. Reload and review the current packet before signing.");
+    error.code = "LICENSE_VERSION_STALE";
+    error.statusCode = 409;
+    throw error;
+  }
+  return true;
+}
+
+function migrateSqliteSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS sheet_license_attachments (
       id TEXT PRIMARY KEY,
-      submission_id TEXT NOT NULL UNIQUE,
+      submission_id TEXT NOT NULL,
       owner_user_id TEXT,
       document_type TEXT NOT NULL,
       exclusivity TEXT,
@@ -166,12 +199,87 @@ function createSqliteAdapter(db) {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_owner
-      ON sheet_license_attachments(owner_user_id);
   `);
 
-  const getBySubmissionStmt = db.prepare(`SELECT * FROM sheet_license_attachments WHERE submission_id = ?`);
+  const indexes = db.prepare(`PRAGMA index_list('sheet_license_attachments')`).all();
+  let hasComposite = false;
+  let hasLegacySubmissionUnique = false;
+  for (const index of indexes) {
+    const cols = db.prepare(`PRAGMA index_info('${index.name}')`).all().map((row) => row.name);
+    if (index.unique && cols.length === 2 && cols.includes("submission_id") && cols.includes("document_type")) {
+      hasComposite = true;
+    }
+    if (index.unique && cols.length === 1 && cols[0] === "submission_id") {
+      hasLegacySubmissionUnique = true;
+    }
+  }
+
+  if (hasLegacySubmissionUnique || !hasComposite) {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS sheet_license_attachments_v2 (
+        id TEXT PRIMARY KEY,
+        submission_id TEXT NOT NULL,
+        owner_user_id TEXT,
+        document_type TEXT NOT NULL,
+        exclusivity TEXT,
+        producer_credit TEXT,
+        producer_fee TEXT,
+        master_participation REAL,
+        publishing_allocation REAL,
+        sample_restrictions TEXT,
+        license_expiration TEXT,
+        usage_restrictions TEXT,
+        original_filename TEXT,
+        mime_type TEXT,
+        size_bytes INTEGER,
+        storage_provider TEXT,
+        storage_path TEXT,
+        storage_bucket TEXT,
+        storage_region TEXT,
+        content_sha256 TEXT,
+        frozen_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(submission_id, document_type)
+      );
+      INSERT OR IGNORE INTO sheet_license_attachments_v2 (
+        id, submission_id, owner_user_id, document_type, exclusivity, producer_credit, producer_fee,
+        master_participation, publishing_allocation, sample_restrictions, license_expiration, usage_restrictions,
+        original_filename, mime_type, size_bytes, storage_provider, storage_path, storage_bucket, storage_region,
+        content_sha256, frozen_at, created_at, updated_at
+      )
+      SELECT
+        id, submission_id, owner_user_id, document_type, exclusivity, producer_credit, producer_fee,
+        master_participation, publishing_allocation, sample_restrictions, license_expiration, usage_restrictions,
+        original_filename, mime_type, size_bytes, storage_provider, storage_path, storage_bucket, storage_region,
+        content_sha256, frozen_at, created_at, updated_at
+      FROM sheet_license_attachments;
+      DROP TABLE sheet_license_attachments;
+      ALTER TABLE sheet_license_attachments_v2 RENAME TO sheet_license_attachments;
+    `);
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_owner
+      ON sheet_license_attachments(owner_user_id);
+    CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_submission
+      ON sheet_license_attachments(submission_id);
+  `);
+}
+
+function createSqliteAdapter(db) {
+  migrateSqliteSchema(db);
+
+  const getBySubmissionStmt = db.prepare(`
+    SELECT * FROM sheet_license_attachments
+    WHERE submission_id = ?
+    ORDER BY document_type ASC, created_at ASC
+  `);
   const getByIdStmt = db.prepare(`SELECT * FROM sheet_license_attachments WHERE id = ?`);
+  const getByTypeStmt = db.prepare(`
+    SELECT * FROM sheet_license_attachments
+    WHERE submission_id = ? AND document_type = ?
+  `);
   const upsertStmt = db.prepare(`
     INSERT INTO sheet_license_attachments (
       id, submission_id, owner_user_id, document_type, exclusivity, producer_credit, producer_fee,
@@ -184,9 +292,8 @@ function createSqliteAdapter(db) {
       @originalFilename, @mimeType, @sizeBytes, @storageProvider, @storagePath, @storageBucket, @storageRegion,
       @contentSha256, @frozenAt, @createdAt, @updatedAt
     )
-    ON CONFLICT(submission_id) DO UPDATE SET
+    ON CONFLICT(submission_id, document_type) DO UPDATE SET
       owner_user_id = excluded.owner_user_id,
-      document_type = excluded.document_type,
       exclusivity = excluded.exclusivity,
       producer_credit = excluded.producer_credit,
       producer_fee = excluded.producer_fee,
@@ -206,67 +313,104 @@ function createSqliteAdapter(db) {
       frozen_at = excluded.frozen_at,
       updated_at = excluded.updated_at
   `);
-  const deleteStmt = db.prepare(`DELETE FROM sheet_license_attachments WHERE submission_id = ?`);
 
   return {
-    async getBySubmissionId(submissionId) {
-      return rowToAttachment(getBySubmissionStmt.get(submissionId));
+    async listBySubmissionId(submissionId) {
+      return getBySubmissionStmt.all(submissionId).map(rowToAttachment);
     },
     async getById(id) {
       return rowToAttachment(getByIdStmt.get(id));
     },
+    async getBySubmissionAndType(submissionId, documentType) {
+      return rowToAttachment(getByTypeStmt.get(submissionId, documentType));
+    },
     async save(attachment) {
       upsertStmt.run(attachmentToRow(attachment));
-      return rowToAttachment(getBySubmissionStmt.get(attachment.submissionId));
-    },
-    async removeBySubmissionId(submissionId) {
-      return deleteStmt.run(submissionId).changes > 0;
+      return rowToAttachment(getByTypeStmt.get(attachment.submissionId, attachment.documentType));
     }
   };
 }
 
+async function migratePostgresSchema(pool) {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS sheet_license_attachments (
+      id TEXT PRIMARY KEY,
+      submission_id TEXT NOT NULL,
+      owner_user_id TEXT,
+      document_type TEXT NOT NULL,
+      exclusivity TEXT,
+      producer_credit TEXT,
+      producer_fee TEXT,
+      master_participation DOUBLE PRECISION,
+      publishing_allocation DOUBLE PRECISION,
+      sample_restrictions TEXT,
+      license_expiration TEXT,
+      usage_restrictions TEXT,
+      original_filename TEXT,
+      mime_type TEXT,
+      size_bytes INTEGER,
+      storage_provider TEXT,
+      storage_path TEXT,
+      storage_bucket TEXT,
+      storage_region TEXT,
+      content_sha256 TEXT,
+      frozen_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+  `);
+
+  const constraints = await pool.query(`
+    SELECT c.conname, array_agg(a.attname ORDER BY k.ord) AS cols
+    FROM pg_constraint c
+    JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k(attnum, ord) ON true
+    JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.attnum
+    WHERE c.conrelid = 'sheet_license_attachments'::regclass
+      AND c.contype = 'u'
+    GROUP BY c.conname
+  `);
+
+  for (const row of constraints.rows) {
+    const cols = row.cols || [];
+    if (cols.length === 1 && cols[0] === "submission_id") {
+      await pool.query(`ALTER TABLE sheet_license_attachments DROP CONSTRAINT IF EXISTS ${row.conname}`);
+    }
+  }
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS sheet_license_attachments_submission_type_uidx
+      ON sheet_license_attachments(submission_id, document_type);
+    CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_owner
+      ON sheet_license_attachments(owner_user_id);
+    CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_submission
+      ON sheet_license_attachments(submission_id);
+  `);
+}
+
 function createPostgresAdapter(pool) {
-  const ready = (async () => {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS sheet_license_attachments (
-        id TEXT PRIMARY KEY,
-        submission_id TEXT NOT NULL UNIQUE,
-        owner_user_id TEXT,
-        document_type TEXT NOT NULL,
-        exclusivity TEXT,
-        producer_credit TEXT,
-        producer_fee TEXT,
-        master_participation DOUBLE PRECISION,
-        publishing_allocation DOUBLE PRECISION,
-        sample_restrictions TEXT,
-        license_expiration TEXT,
-        usage_restrictions TEXT,
-        original_filename TEXT,
-        mime_type TEXT,
-        size_bytes INTEGER,
-        storage_provider TEXT,
-        storage_path TEXT,
-        storage_bucket TEXT,
-        storage_region TEXT,
-        content_sha256 TEXT,
-        frozen_at TEXT,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_sheet_license_attachments_owner
-        ON sheet_license_attachments(owner_user_id);
-    `);
-  })();
+  const ready = migratePostgresSchema(pool);
 
   return {
-    async getBySubmissionId(submissionId) {
+    async listBySubmissionId(submissionId) {
       await ready;
-      const result = await pool.query(`SELECT * FROM sheet_license_attachments WHERE submission_id = $1`, [submissionId]);
-      return rowToAttachment(result.rows[0] || null);
+      const result = await pool.query(`
+        SELECT * FROM sheet_license_attachments
+        WHERE submission_id = $1
+        ORDER BY document_type ASC, created_at ASC
+      `, [submissionId]);
+      return result.rows.map(rowToAttachment);
     },
     async getById(id) {
       await ready;
       const result = await pool.query(`SELECT * FROM sheet_license_attachments WHERE id = $1`, [id]);
+      return rowToAttachment(result.rows[0] || null);
+    },
+    async getBySubmissionAndType(submissionId, documentType) {
+      await ready;
+      const result = await pool.query(`
+        SELECT * FROM sheet_license_attachments
+        WHERE submission_id = $1 AND document_type = $2
+      `, [submissionId, documentType]);
       return rowToAttachment(result.rows[0] || null);
     },
     async save(attachment) {
@@ -281,9 +425,8 @@ function createPostgresAdapter(pool) {
         ) VALUES (
           $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23
         )
-        ON CONFLICT (submission_id) DO UPDATE SET
+        ON CONFLICT (submission_id, document_type) DO UPDATE SET
           owner_user_id = EXCLUDED.owner_user_id,
-          document_type = EXCLUDED.document_type,
           exclusivity = EXCLUDED.exclusivity,
           producer_credit = EXCLUDED.producer_credit,
           producer_fee = EXCLUDED.producer_fee,
@@ -308,12 +451,7 @@ function createPostgresAdapter(pool) {
         row.originalFilename, row.mimeType, row.sizeBytes, row.storageProvider, row.storagePath, row.storageBucket, row.storageRegion,
         row.contentSha256, row.frozenAt, row.createdAt, row.updatedAt
       ]);
-      return this.getBySubmissionId(attachment.submissionId);
-    },
-    async removeBySubmissionId(submissionId) {
-      await ready;
-      const result = await pool.query(`DELETE FROM sheet_license_attachments WHERE submission_id = $1`, [submissionId]);
-      return result.rowCount > 0;
+      return this.getBySubmissionAndType(attachment.submissionId, attachment.documentType);
     }
   };
 }
@@ -393,6 +531,66 @@ function parseFileInput({ dataUrl = "", filename = "", buffer = null, mimeType =
   };
 }
 
+/**
+ * Parse create-form / API payloads that may include beat_license and/or producer_agreement.
+ * Prefixed fields: licenseBeat*, licenseProducer* or nested licenseAttachments[].
+ */
+function collectAttachmentInputs(input = {}) {
+  const collected = [];
+
+  if (Array.isArray(input.licenseAttachments)) {
+    for (const item of input.licenseAttachments) {
+      if (!item || typeof item !== "object") continue;
+      collected.push(item);
+    }
+  }
+
+  // Create-form fields stay in the DOM while unchecked; only the enable flag
+  // (or an explicit upload) means the owner intends to attach that document.
+  const beatEnabled = String(input.licenseBeatEnabled || "").toLowerCase() === "yes"
+    || Boolean(input.licenseBeatDataUrl);
+  if (beatEnabled) {
+    collected.push({
+      documentType: "beat_license",
+      exclusivity: input.licenseBeatExclusivity,
+      producerCredit: input.licenseBeatProducerCredit,
+      producerFee: input.licenseBeatProducerFee,
+      masterParticipation: input.licenseBeatMasterParticipation,
+      publishingAllocation: input.licenseBeatPublishingAllocation,
+      sampleRestrictions: input.licenseBeatSampleRestrictions,
+      licenseExpiration: input.licenseBeatExpiration,
+      usageRestrictions: input.licenseBeatUsageRestrictions,
+      dataUrl: input.licenseBeatDataUrl,
+      filename: input.licenseBeatFilename
+    });
+  }
+
+  const producerEnabled = String(input.licenseProducerEnabled || "").toLowerCase() === "yes"
+    || Boolean(input.licenseProducerDataUrl);
+  if (producerEnabled) {
+    collected.push({
+      documentType: "producer_agreement",
+      exclusivity: input.licenseProducerExclusivity,
+      producerCredit: input.licenseProducerProducerCredit || input.licenseProducerCredit,
+      producerFee: input.licenseProducerProducerFee || input.licenseProducerFee,
+      masterParticipation: input.licenseProducerMasterParticipation,
+      publishingAllocation: input.licenseProducerPublishingAllocation,
+      sampleRestrictions: input.licenseProducerSampleRestrictions,
+      licenseExpiration: input.licenseProducerExpiration,
+      usageRestrictions: input.licenseProducerUsageRestrictions,
+      dataUrl: input.licenseProducerDataUrl,
+      filename: input.licenseProducerFilename
+    });
+  }
+
+  // Single-type manage form / API body (documentType + fields).
+  if (!collected.length && (input.documentType || input.licenseDocumentType || input.dataUrl || input.licenseDataUrl)) {
+    collected.push(input);
+  }
+
+  return collected;
+}
+
 function producerLikeContributors(contributors = []) {
   return (contributors || []).filter((contributor) => {
     const role = String(contributor.role || "").toLowerCase();
@@ -400,29 +598,27 @@ function producerLikeContributors(contributors = []) {
   });
 }
 
-/**
- * Advisory-only conflict checks. Never mutate splits or block saves.
- */
 function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "composition" } = {}) {
   const flags = [];
   const producers = producerLikeContributors(contributors);
   const producerPublisherTotal = producers.reduce((sum, row) => sum + (Number(row.publisherShare) || 0), 0);
   const producerMasterTotal = producers.reduce((sum, row) => sum + (Number(row.masterShare) || 0), 0);
   const producerWriterTotal = producers.reduce((sum, row) => sum + (Number(row.writerShare) || 0), 0);
+  const label = documentTypeLabel(terms.documentType);
 
   if (terms.publishingAllocation != null && producers.length) {
     if (Math.abs(Number(terms.publishingAllocation) - producerPublisherTotal) > 0.51) {
       flags.push({
         code: "PUBLISHING_MISMATCH",
         severity: "advisory",
-        message: `License publishing allocation is ${terms.publishingAllocation}% but producer publisher shares on this sheet total ${producerPublisherTotal}%. Review before signing — flags do not change the splits.`
+        message: `${label} publishing allocation is ${terms.publishingAllocation}% but producer publisher shares on this sheet total ${producerPublisherTotal}%. Review before signing — flags do not change the splits.`
       });
     }
   } else if (terms.publishingAllocation != null && !producers.length) {
     flags.push({
       code: "PUBLISHING_NO_PRODUCER",
       severity: "advisory",
-      message: `License lists ${terms.publishingAllocation}% publishing allocation, but no contributor role is marked as producer. Confirm who holds that share.`
+      message: `${label} lists ${terms.publishingAllocation}% publishing allocation, but no contributor role is marked as producer. Confirm who holds that share.`
     });
   }
 
@@ -432,14 +628,14 @@ function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "
       flags.push({
         code: "MASTER_MISMATCH",
         severity: "advisory",
-        message: `License master participation is ${terms.masterParticipation}% but producer master shares total ${producerMasterTotal}%. Review before signing — flags do not change the splits.`
+        message: `${label} master participation is ${terms.masterParticipation}% but producer master shares total ${producerMasterTotal}%. Review before signing — flags do not change the splits.`
       });
     }
   } else if (includesMaster && terms.masterParticipation != null && !producers.length) {
     flags.push({
       code: "MASTER_NO_PRODUCER",
       severity: "advisory",
-      message: `License lists ${terms.masterParticipation}% master participation, but no contributor is marked as producer.`
+      message: `${label} lists ${terms.masterParticipation}% master participation, but no contributor is marked as producer.`
     });
   }
 
@@ -453,7 +649,7 @@ function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "
       flags.push({
         code: "EXCLUSIVE_VS_MULTI_PUBLISHER",
         severity: "advisory",
-        message: "License is marked exclusive with near-full publishing allocation, but other parties also have publisher shares on this sheet. Confirm that matches the deal."
+        message: `${label} is marked exclusive with near-full publishing allocation, but other parties also have publisher shares on this sheet. Confirm that matches the deal.`
       });
     }
   }
@@ -462,7 +658,7 @@ function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "
     flags.push({
       code: "FEE_WITHOUT_OWNERSHIP",
       severity: "advisory",
-      message: "A producer fee is recorded while producer ownership shares are 0%. That can be correct for a work-for-hire or buyout — confirm it intentionally."
+      message: `A producer fee is recorded on the ${label.toLowerCase()} while producer ownership shares are 0%. That can be correct for a work-for-hire or buyout — confirm it intentionally.`
     });
   }
 
@@ -470,7 +666,7 @@ function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "
     flags.push({
       code: "SAMPLE_RESTRICTIONS_PRESENT",
       severity: "info",
-      message: "Sample restrictions are recorded on the attached license. Make sure clearance status is understood before release."
+      message: `Sample restrictions are recorded on the ${label.toLowerCase()}. Make sure clearance status is understood before release.`
     });
   }
 
@@ -480,7 +676,7 @@ function detectLicenseConflicts(terms = {}, contributors = [], { rightsScope = "
       flags.push({
         code: "LICENSE_EXPIRED",
         severity: "advisory",
-        message: `License expiration (${terms.licenseExpiration}) appears to be in the past. Confirm the attachment still governs this release.`
+        message: `${label} expiration (${terms.licenseExpiration}) appears to be in the past. Confirm the attachment still governs this release.`
       });
     }
   }
@@ -516,8 +712,20 @@ function publicAttachmentView(attachment, { conflicts = [], frozen = false, canD
     conflicts,
     createdAt: attachment.createdAt,
     updatedAt: attachment.updatedAt,
-    downloadPath: `/split-sheet/${encodeURIComponent(attachment.submissionId)}/license/file`
+    downloadPath: `/split-sheet/${encodeURIComponent(attachment.submissionId)}/license/file?type=${encodeURIComponent(attachment.documentType)}`
   };
+}
+
+function termsEqual(existing, terms) {
+  return existing.documentType === terms.documentType
+    && existing.exclusivity === terms.exclusivity
+    && existing.producerCredit === terms.producerCredit
+    && existing.producerFee === terms.producerFee
+    && existing.masterParticipation === terms.masterParticipation
+    && existing.publishingAllocation === terms.publishingAllocation
+    && existing.sampleRestrictions === terms.sampleRestrictions
+    && existing.licenseExpiration === terms.licenseExpiration
+    && existing.usageRestrictions === terms.usageRestrictions;
 }
 
 function createLicenseAttachmentService({
@@ -546,14 +754,14 @@ function createLicenseAttachmentService({
     return path.isAbsolute(relativePath) ? relativePath : path.join(dataDir, relativePath);
   }
 
-  function s3KeyFor(submissionId, extension) {
-    return `${prefix}/split-sheet-${submissionId}${extension}`;
+  function storageKeyFor(submissionId, documentType, extension) {
+    return `${prefix}/split-sheet-${submissionId}-${documentType}${extension}`;
   }
 
-  async function writeFile(submissionId, file) {
+  async function writeFile(submissionId, documentType, file) {
     const extension = EXT_BY_MIME[file.mimeType] || path.extname(file.originalFilename) || ".bin";
     if (useS3) {
-      const key = s3KeyFor(submissionId, extension);
+      const key = storageKeyFor(submissionId, documentType, extension);
       await s3Client.send(new PutObjectCommand({
         Bucket: s3Bucket,
         Key: key,
@@ -569,10 +777,16 @@ function createLicenseAttachmentService({
       };
     }
 
-    const relativePath = path.join("license-attachments", `split-sheet-${submissionId}${extension}`).replace(/\\/g, "/");
+    const relativePath = path.join(
+      "license-attachments",
+      `split-sheet-${submissionId}-${documentType}${extension}`
+    ).replace(/\\/g, "/");
     const absolute = localAbsolutePath(relativePath);
     for (const ext of [".pdf", ".png", ".jpg", ".jpeg"]) {
-      const prior = localAbsolutePath(path.join("license-attachments", `split-sheet-${submissionId}${ext}`));
+      const prior = localAbsolutePath(path.join(
+        "license-attachments",
+        `split-sheet-${submissionId}-${documentType}${ext}`
+      ));
       if (prior !== absolute && fs.existsSync(prior)) {
         try { fs.unlinkSync(prior); } catch {}
       }
@@ -611,37 +825,58 @@ function createLicenseAttachmentService({
     };
   }
 
-  function isFrozen(attachment, doc) {
-    if (attachment?.frozenAt) return true;
+  function documentIsFrozen(doc) {
     const status = String(doc?.status || "").toLowerCase();
     if (status === "completed" || status === "archived") return true;
-    const contributors = doc?.payload?.contributors || [];
-    return contributors.some((contributor) => Boolean(contributor?.signedAt));
+    return (doc?.payload?.contributors || []).some((contributor) => Boolean(contributor?.signedAt));
+  }
+
+  function isFrozen(attachment, doc, { allowInitialCreate = false } = {}) {
+    if (allowInitialCreate) return Boolean(attachment?.frozenAt);
+    if (attachment?.frozenAt) return true;
+    return documentIsFrozen(doc);
+  }
+
+  async function listForSubmission(submissionId) {
+    return store.listBySubmissionId(submissionId);
+  }
+
+  async function getForSubmission(submissionId, documentType = "") {
+    const type = normalizeDocumentType(documentType);
+    if (type) return store.getBySubmissionAndType(submissionId, type);
+    const list = await store.listBySubmissionId(submissionId);
+    return list[0] || null;
   }
 
   async function freezeIfNeeded(submissionId, doc) {
-    const existing = await store.getBySubmissionId(submissionId);
-    if (!existing) return null;
-    if (existing.frozenAt) return existing;
-    if (!isFrozen(existing, doc)) return existing;
-    existing.frozenAt = nowIso();
-    existing.updatedAt = existing.frozenAt;
-    return store.save(existing);
+    const list = await store.listBySubmissionId(submissionId);
+    if (!list.length) return [];
+    if (!documentIsFrozen(doc) && !list.some((row) => row.frozenAt)) return list;
+    const stamp = nowIso();
+    const frozen = [];
+    for (const row of list) {
+      if (row.frozenAt) {
+        frozen.push(row);
+        continue;
+      }
+      row.frozenAt = stamp;
+      row.updatedAt = stamp;
+      frozen.push(await store.save(row));
+    }
+    return frozen;
   }
 
-  async function getForSubmission(submissionId) {
-    return store.getBySubmissionId(submissionId);
-  }
-
-  async function upsertForSubmission(doc, input, { ownerUserId = null, file = null } = {}) {
+  async function upsertForSubmission(doc, input, {
+    ownerUserId = null,
+    file = null,
+    allowInitialCreate = false
+  } = {}) {
     if (!doc?.id) {
       const error = new Error("Split sheet required.");
       error.statusCode = 400;
       throw error;
     }
 
-    const existing = await store.getBySubmissionId(doc.id);
-    const frozen = isFrozen(existing, doc);
     const { errors, terms } = parseTermsInput(input);
     if (errors.length) {
       const error = new Error(errors[0]);
@@ -651,6 +886,8 @@ function createLicenseAttachmentService({
       throw error;
     }
 
+    const existing = await store.getBySubmissionAndType(doc.id, terms.documentType);
+    const frozen = isFrozen(existing, doc, { allowInitialCreate });
     const parsedFile = file
       ? parseFileInput(file)
       : (input.dataUrl || input.licenseDataUrl
@@ -664,30 +901,21 @@ function createLicenseAttachmentService({
       if (parsedFile) {
         const sameHash = existing?.contentSha256 && parsedFile.contentSha256 === existing.contentSha256;
         if (!sameHash) {
-          const error = new Error("This split sheet already has signatures or is finalized. The attached license file cannot be replaced. Create a revision if the license packet must change.");
+          const error = new Error("This split sheet already has signatures or is finalized. Attached license files cannot be replaced. Create a revision if the license packet must change.");
           error.statusCode = 409;
           error.code = "LICENSE_FROZEN";
           throw error;
         }
       }
       if (existing) {
-        const termsChanged =
-          existing.documentType !== terms.documentType
-          || existing.exclusivity !== terms.exclusivity
-          || existing.producerCredit !== terms.producerCredit
-          || existing.producerFee !== terms.producerFee
-          || existing.masterParticipation !== terms.masterParticipation
-          || existing.publishingAllocation !== terms.publishingAllocation
-          || existing.sampleRestrictions !== terms.sampleRestrictions
-          || existing.licenseExpiration !== terms.licenseExpiration
-          || existing.usageRestrictions !== terms.usageRestrictions;
-        if (termsChanged) {
+        if (!termsEqual(existing, terms)) {
           const error = new Error("License terms are locked after the first signature. Create a revision if the recorded license terms must change.");
           error.statusCode = 409;
           error.code = "LICENSE_FROZEN";
           throw error;
         }
-        return freezeIfNeeded(doc.id, doc);
+        const [frozenRow] = await freezeIfNeeded(doc.id, doc);
+        return store.getBySubmissionAndType(doc.id, terms.documentType) || frozenRow || existing;
       }
     }
 
@@ -713,7 +941,7 @@ function createLicenseAttachmentService({
     };
 
     if (parsedFile) {
-      storage = await writeFile(doc.id, parsedFile);
+      storage = await writeFile(doc.id, terms.documentType, parsedFile);
       fileMeta = {
         originalFilename: parsedFile.originalFilename,
         mimeType: parsedFile.mimeType,
@@ -737,27 +965,128 @@ function createLicenseAttachmentService({
     return store.save(attachment);
   }
 
-  async function buildView(doc, {
+  async function upsertManyFromInput(doc, input, {
+    ownerUserId = null,
+    allowInitialCreate = false
+  } = {}) {
+    const items = collectAttachmentInputs(input);
+    const saved = [];
+    for (const item of items) {
+      const hasSignal = Boolean(
+        item.documentType
+        || item.exclusivity
+        || item.dataUrl
+        || item.licenseDataUrl
+        || item.filename
+      );
+      if (!hasSignal) continue;
+      saved.push(await upsertForSubmission(doc, item, {
+        ownerUserId,
+        allowInitialCreate,
+        file: item.dataUrl || item.licenseDataUrl
+          ? { dataUrl: item.dataUrl || item.licenseDataUrl, filename: item.filename || item.licenseFilename || "" }
+          : null
+      }));
+    }
+    return saved;
+  }
+
+  async function copyAttachmentsToSubmission(sourceDoc, targetDoc, { ownerUserId = null } = {}) {
+    if (!sourceDoc?.id || !targetDoc?.id || sourceDoc.id === targetDoc.id) return [];
+    const sourceList = await store.listBySubmissionId(sourceDoc.id);
+    const copied = [];
+    for (const source of sourceList) {
+      const file = await readStoredFile(source);
+      if (!file?.buffer) continue;
+      const stamp = nowIso();
+      const storage = await writeFile(targetDoc.id, source.documentType, {
+        buffer: file.buffer,
+        mimeType: source.mimeType,
+        originalFilename: source.originalFilename,
+        sizeBytes: source.sizeBytes,
+        contentSha256: source.contentSha256
+      });
+      copied.push(await store.save({
+        id: nanoid(12),
+        submissionId: targetDoc.id,
+        ownerUserId: ownerUserId || targetDoc.ownerUserId || source.ownerUserId || null,
+        documentType: source.documentType,
+        exclusivity: source.exclusivity,
+        producerCredit: source.producerCredit,
+        producerFee: source.producerFee,
+        masterParticipation: source.masterParticipation,
+        publishingAllocation: source.publishingAllocation,
+        sampleRestrictions: source.sampleRestrictions,
+        licenseExpiration: source.licenseExpiration,
+        usageRestrictions: source.usageRestrictions,
+        originalFilename: source.originalFilename,
+        mimeType: source.mimeType,
+        sizeBytes: source.sizeBytes,
+        contentSha256: source.contentSha256,
+        ...storage,
+        frozenAt: null,
+        createdAt: stamp,
+        updatedAt: stamp
+      }));
+    }
+    return copied;
+  }
+
+  async function buildViews(doc, {
     canDownload = false,
     canEdit = false,
     forceFreeze = false
   } = {}) {
-    if (!doc?.id) return null;
-    let attachment = await store.getBySubmissionId(doc.id);
-    if (!attachment) return null;
-    if (forceFreeze || isFrozen(attachment, doc)) {
-      attachment = await freezeIfNeeded(doc.id, doc) || attachment;
+    if (!doc?.id) return [];
+    let list = await store.listBySubmissionId(doc.id);
+    if (!list.length) return [];
+    if (forceFreeze || documentIsFrozen(doc)) {
+      list = await freezeIfNeeded(doc.id, doc);
     }
-    const frozen = isFrozen(attachment, doc);
-    const conflicts = detectLicenseConflicts(attachment, doc.payload?.contributors || [], {
-      rightsScope: doc.payload?.rightsScope || "composition"
-    });
-    return publicAttachmentView(attachment, {
-      conflicts,
+    const frozen = documentIsFrozen(doc) || list.some((row) => row.frozenAt);
+    return list.map((attachment) => publicAttachmentView(attachment, {
+      conflicts: detectLicenseConflicts(attachment, doc.payload?.contributors || [], {
+        rightsScope: doc.payload?.rightsScope || "composition"
+      }),
       frozen,
       canDownload,
       canEdit: canEdit && !frozen
-    });
+    }));
+  }
+
+  async function buildView(doc, options = {}) {
+    const views = await buildViews(doc, options);
+    return views[0] || null;
+  }
+
+  function prefillFromAttachments(attachments = []) {
+    const byType = Object.fromEntries((attachments || []).map((row) => [row.documentType, row]));
+    return {
+      licenseBeat: byType.beat_license ? {
+        enabled: true,
+        exclusivity: byType.beat_license.exclusivity,
+        producerCredit: byType.beat_license.producerCredit,
+        producerFee: byType.beat_license.producerFee,
+        masterParticipation: byType.beat_license.masterParticipation,
+        publishingAllocation: byType.beat_license.publishingAllocation,
+        sampleRestrictions: byType.beat_license.sampleRestrictions,
+        licenseExpiration: byType.beat_license.licenseExpiration,
+        usageRestrictions: byType.beat_license.usageRestrictions,
+        originalFilename: byType.beat_license.originalFilename
+      } : null,
+      licenseProducer: byType.producer_agreement ? {
+        enabled: true,
+        exclusivity: byType.producer_agreement.exclusivity,
+        producerCredit: byType.producer_agreement.producerCredit,
+        producerFee: byType.producer_agreement.producerFee,
+        masterParticipation: byType.producer_agreement.masterParticipation,
+        publishingAllocation: byType.producer_agreement.publishingAllocation,
+        sampleRestrictions: byType.producer_agreement.sampleRestrictions,
+        licenseExpiration: byType.producer_agreement.licenseExpiration,
+        usageRestrictions: byType.producer_agreement.usageRestrictions,
+        originalFilename: byType.producer_agreement.originalFilename
+      } : null
+    };
   }
 
   return {
@@ -768,15 +1097,24 @@ function createLicenseAttachmentService({
     detectLicenseConflicts,
     parseTermsInput,
     parseFileInput,
+    collectAttachmentInputs,
     publicAttachmentView,
     documentTypeLabel,
     exclusivityLabel,
+    licensePacketChecksum,
+    assertClientSawCurrentLicensePacket,
     isFrozen,
+    documentIsFrozen,
+    listForSubmission,
     getForSubmission,
     upsertForSubmission,
+    upsertManyFromInput,
+    copyAttachmentsToSubmission,
     freezeIfNeeded,
     readStoredFile,
-    buildView
+    buildView,
+    buildViews,
+    prefillFromAttachments
   };
 }
 
@@ -791,6 +1129,9 @@ module.exports = {
   exclusivityLabel,
   parseFileInput,
   parseTermsInput,
+  collectAttachmentInputs,
   publicAttachmentView,
+  licensePacketChecksum,
+  assertClientSawCurrentLicensePacket,
   sha256Hex
 };

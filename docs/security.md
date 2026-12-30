@@ -22,6 +22,7 @@ Requests receive a unique request ID, structured JSON access logging, Content Se
 - Signer access uses expiring, scoped tokens.
 - Final records are immutable; later adjustments create a linked revision.
 - Final PDFs are stored in a private, encrypted, versioned S3 bucket.
+- Optional beat-license / producer-agreement attachments reuse that same private bucket and ECS `s3:GetObject` / `s3:PutObject` permissions when `LICENSE_ATTACHMENTS_ENABLED=true` (see `docs/license-attachments.md`).
 - Database connections require certificate verification.
 - Transactional email and optional marketing consent are treated separately.
 - Administrator access uses constant-time credential comparison and must use non-default secrets.

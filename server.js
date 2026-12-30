@@ -26,7 +26,11 @@ const { createContactService } = require("./services/contact-service");
 const { createEmailJourneyService, journeyEmail, JOURNEYS } = require("./services/email-journey-service");
 const { createCollaboratorService } = require("./services/collaborator-service");
 const { createBrandingService } = require("./services/branding-service");
-const { createLicenseAttachmentService } = require("./services/license-attachment-service");
+const {
+  createLicenseAttachmentService,
+  assertClientSawCurrentLicensePacket,
+  licensePacketChecksum
+} = require("./services/license-attachment-service");
 const { registerLicenseAttachmentRoutes, licenseAttachmentLocals } = require("./routes/license-attachments");
 const {
   buildQrDataUrl,
@@ -276,8 +280,11 @@ app.use(compression({
   threshold: 1024,
   brotli: { enabled: true, zlib: {} }
 }));
-app.use(express.urlencoded({ limit: "10mb", extended: true }));
-app.use(express.json({ limit: "10mb" }));
+// 16mb leaves headroom for one 5MB license data-URL (~6.7MB base64) plus
+// create-form fields and in-studio signature images on the same POST.
+const requestBodyLimit = licenseAttachmentsEnabled ? "16mb" : "10mb";
+app.use(express.urlencoded({ limit: requestBodyLimit, extended: true }));
+app.use(express.json({ limit: requestBodyLimit }));
 app.use((req, res, next) => {
   const requestId = String(req.headers["x-request-id"] || crypto.randomUUID());
   const startedAt = Date.now();
@@ -2888,9 +2895,9 @@ function optionalSignerAccountId(req, signer) {
   return null;
 }
 
-function revisionPrefillFromDoc(doc) {
+async function revisionPrefillFromDoc(doc) {
   const payload = doc?.payload || {};
-  return {
+  const prefill = {
     songTitle: payload.songTitle || "",
     alternateTitle: payload.alternateTitle || "",
     rightsScope: normalizeRightsScope(payload.rightsScope),
@@ -2919,6 +2926,51 @@ function revisionPrefillFromDoc(doc) {
       signatureData: ""
     }))
   };
+  if (licenseAttachmentService) {
+    const attachments = await licenseAttachmentService.listForSubmission(doc.id);
+    Object.assign(prefill, licenseAttachmentService.prefillFromAttachments(attachments));
+  }
+  return prefill;
+}
+
+async function attachLicensesForNewSheet(saved, input, { ownerUserId = null, revisionSource = null } = {}) {
+  if (!licenseAttachmentService || !saved?.id) return [];
+  const attached = [];
+  if (revisionSource?.id) {
+    const copied = await licenseAttachmentService.copyAttachmentsToSubmission(revisionSource, saved, { ownerUserId });
+    attached.push(...copied);
+    if (copied.length) {
+      appendAuditEvent(saved, {
+        type: "license-attachments-copied-from-revision",
+        revisionOfId: revisionSource.id,
+        count: copied.length,
+        documentTypes: copied.map((row) => row.documentType)
+      });
+    }
+  }
+  const upserted = await licenseAttachmentService.upsertManyFromInput(saved, input || {}, {
+    ownerUserId,
+    allowInitialCreate: true
+  });
+  for (const row of upserted) {
+    appendAuditEvent(saved, {
+      type: "license-attachment-saved",
+      attachmentId: row.id,
+      documentType: row.documentType,
+      contentSha256: row.contentSha256,
+      via: "create"
+    });
+  }
+  attached.push(...upserted);
+  // In-studio complete creates signatures in the same request — freeze the packet now.
+  if (attached.length && licenseAttachmentService.documentIsFrozen(saved)) {
+    await licenseAttachmentService.freezeIfNeeded(saved.id, saved);
+  }
+  if (attached.length) {
+    saved.updatedAt = nowIso();
+    await saveSubmissionRow(saved);
+  }
+  return attached;
 }
 
 async function createSplitSheetSubmission(input, req) {
@@ -3024,6 +3076,10 @@ async function createSplitSheetSubmission(input, req) {
       await saveSubmissionRow(saved).catch(() => {});
     }
   }
+  await attachLicensesForNewSheet(saved, input, {
+    ownerUserId: req.apiUser?.id || null,
+    revisionSource
+  });
   await Promise.all(payload.contributors.map((contributor) => contactService.recordContact({
     email: contributor.email,
     displayName: contributor.legalName,
@@ -4922,21 +4978,37 @@ async function splitSheetRenderModel(req, overrides = {}) {
     revisionSource: null,
     crewNotice: null,
     approvedCollaborators,
+    licenseAttachmentsEnabled,
     ...overrides
   };
+}
+
+async function assertLicensePacketForSigning(doc, submittedChecksum) {
+  if (!licenseAttachmentService) return true;
+  const attachments = await licenseAttachmentService.listForSubmission(doc.id);
+  assertClientSawCurrentLicensePacket(attachments, submittedChecksum);
+  return attachments;
+}
+
+async function freezeLicensePacketAfterSignature(doc) {
+  if (!licenseAttachmentService || !doc?.id) return;
+  try {
+    await licenseAttachmentService.freezeIfNeeded(doc.id, doc);
+  } catch (error) {
+    console.error("License freeze after signature failed:", error.message || error);
+  }
 }
 
 registerLicenseAttachmentRoutes(app, {
   enabled: licenseAttachmentsEnabled,
   licenseAttachmentService,
   loadSubmission,
-  saveSubmissionRow,
+  updateSubmissionWithRetry,
   canAccessSplitSheet,
   canReadSharedSplitSheet,
   requireWebAuth,
   requireApiAuth,
   apiError,
-  nowIso,
   appendAuditEvent,
   authenticatedApiLimiter,
   splitSheetPublicLimiter
@@ -4976,7 +5048,7 @@ app.get("/split-sheet/revise/:id/:token", splitSheetPublicLimiter, requireWebAut
     return res.status(404).send("Invalid revision link");
   }
   return res.render("split-sheet", await splitSheetRenderModel(req, {
-    prefill: revisionPrefillFromDoc(doc),
+    prefill: await revisionPrefillFromDoc(doc),
     revisionSource: {
       id: doc.id,
       version: doc.payload?.version || 1,
@@ -5186,6 +5258,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     try {
       assertDocumentMutable(doc);
       assertClientSawCurrentTerms(doc.payload, req.body.agreementTermsChecksum);
+      const licenseAttachments = await assertLicensePacketForSigning(doc, req.body.licensePacketChecksum);
+      currentSigner.signedLicenseChecksum = licensePacketChecksum(licenseAttachments);
     } catch (error) {
       return { immutable: true, message: error.message, code: error.code, skipSave: true };
     }
@@ -5222,7 +5296,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       ip: requestIp(req),
       userAgent: req.headers["user-agent"] || "",
       agreementVersion: "remote-split-v1",
-      signedAgreementChecksum: currentSigner.signedAgreementChecksum
+      signedAgreementChecksum: currentSigner.signedAgreementChecksum,
+      signedLicenseChecksum: currentSigner.signedLicenseChecksum || null
     });
 
     try {
@@ -5276,6 +5351,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       timeline: splitSignerTimeline(validationError.doc),
       agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+      ...(await licenseAttachmentLocals(licenseAttachmentService, validationError.doc, { canDownload: true })),
       error: missingProfile.length
         ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
         : "Review confirmation, typed name, and drawn signature are required.",
@@ -5284,6 +5360,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   }
 
   if (!mutation.alreadySigned && mutation.signer) {
+    await freezeLicensePacketAfterSignature(mutation.doc);
     contactService.recordContact({
       email: mutation.signer.email,
       displayName: mutation.signer.legalName,
@@ -5553,6 +5630,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
     try {
       assertClientSawCurrentTerms(doc.payload, req.body.agreementTermsChecksum);
+      const licenseAttachments = await assertLicensePacketForSigning(doc, req.body.licensePacketChecksum);
+      currentSigner.signedLicenseChecksum = licensePacketChecksum(licenseAttachments);
     } catch (error) {
       return { immutable: true, message: error.message, skipSave: true };
     }
@@ -5607,7 +5686,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       ip: requestIp(req),
       userAgent: req.headers["user-agent"] || "",
       agreementVersion: "remote-split-v1",
-      signedAgreementChecksum: currentSigner.signedAgreementChecksum
+      signedAgreementChecksum: currentSigner.signedAgreementChecksum,
+      signedLicenseChecksum: currentSigner.signedLicenseChecksum || null
     });
 
     try {
@@ -5696,6 +5776,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       timeline: splitSignerTimeline(validationError.doc),
+      ...(await licenseAttachmentLocals(licenseAttachmentService, validationError.doc, { canDownload: true })),
       error: validationError.totalsError
         ? "Ownership totals must equal 100% before this signature can be saved."
         : (missingProfile.length
@@ -5705,6 +5786,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
 
   if (!mutation.alreadySigned && mutation.signer) {
+    await freezeLicensePacketAfterSignature(mutation.doc);
     contactService.recordContact({
       email: mutation.signer.email,
       displayName: mutation.signer.legalName,

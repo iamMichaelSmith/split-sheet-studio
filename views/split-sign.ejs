@@ -29,9 +29,9 @@
       <p class="small">Submission ID: <%= doc.id %></p>
     </div>
 
-    <% if (typeof licenseAttachment !== 'undefined' && licenseAttachment) { %>
+    <% if ((typeof licenseAttachments !== 'undefined' && licenseAttachments && licenseAttachments.length) || (typeof licenseAttachment !== 'undefined' && licenseAttachment)) { %>
     <div class="card">
-      <%- include('partials/license-attachment-review', { licenseAttachment, signerToken: signer.signerToken || null, sessionToken: null, showDownload: true }) %>
+      <%- include('partials/license-attachment-review', { licenseAttachments: typeof licenseAttachments !== 'undefined' ? licenseAttachments : null, licenseAttachment: typeof licenseAttachment !== 'undefined' ? licenseAttachment : null, signerToken: signer.signerToken || null, showDownload: true }) %>
     </div>
     <% } %>
 
@@ -60,6 +60,7 @@
 
     <form method="post" class="card signer-form" id="signerForm">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
+      <input type="hidden" name="licensePacketChecksum" value="<%= typeof licensePacketChecksum !== 'undefined' ? (licensePacketChecksum || '') : '' %>">
       <h2>Confirm and sign</h2>
       <p class="small">Complete any missing contributor details first. These details will appear in the final locked split sheet PDF. Phone and address are optional.</p>
       <div class="row">

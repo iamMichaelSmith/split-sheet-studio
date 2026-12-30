@@ -28,9 +28,9 @@
       </div>
     </div>
 
-    <% if (typeof licenseAttachment !== 'undefined' && licenseAttachment) { %>
+    <% if ((typeof licenseAttachments !== 'undefined' && licenseAttachments && licenseAttachments.length) || (typeof licenseAttachment !== 'undefined' && licenseAttachment)) { %>
     <div class="card">
-      <%- include('partials/license-attachment-review', { licenseAttachment, signerToken: null, sessionToken: token || null, showDownload: true }) %>
+      <%- include('partials/license-attachment-review', { licenseAttachments: typeof licenseAttachments !== 'undefined' ? licenseAttachments : null, licenseAttachment: typeof licenseAttachment !== 'undefined' ? licenseAttachment : null, signerToken: signer && signer.signerToken ? signer.signerToken : null, showDownload: Boolean(signer && signer.signerToken) }) %>
     </div>
     <% } %>
 
@@ -59,6 +59,7 @@
       <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
       <input type="hidden" name="joinMode" value="<%= joinMode ? '1' : '0' %>">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
+      <input type="hidden" name="licensePacketChecksum" value="<%= typeof licensePacketChecksum !== 'undefined' ? (licensePacketChecksum || '') : '' %>">
       <h2>Your details</h2>
       <p class="small">Confirm the email for this slot (shown masked on the list). Phone and address are optional. Choose a PRO, IPI, and publisher status even if you are not registered yet.</p>
       <div class="row">

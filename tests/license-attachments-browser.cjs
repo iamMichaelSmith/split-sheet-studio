@@ -129,7 +129,7 @@ test("real browser native form submit with CSRF saves license attachment", async
   await page.setInputFiles("#licenseFileInput", tmpPdf);
 
   await Promise.all([
-    page.waitForURL(new RegExp(`/split-sheet/${sheetId}/license\\?notice=`)),
+    page.waitForURL(new RegExp(`/split-sheet/${sheetId}/license\\?[^#]*notice=`)),
     page.click('button[type="submit"]')
   ]);
 

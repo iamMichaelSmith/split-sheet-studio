@@ -2,13 +2,12 @@ function registerLicenseAttachmentRoutes(app, {
   enabled = false,
   licenseAttachmentService,
   loadSubmission,
-  saveSubmissionRow,
+  updateSubmissionWithRetry,
   canAccessSplitSheet,
   canReadSharedSplitSheet,
   requireWebAuth,
   requireApiAuth,
   apiError,
-  nowIso = () => new Date().toISOString(),
   appendAuditEvent = null,
   authenticatedApiLimiter = (req, res, next) => next(),
   splitSheetPublicLimiter = (req, res, next) => next()
@@ -52,25 +51,29 @@ function registerLicenseAttachmentRoutes(app, {
   }
 
   async function renderManagePage(req, res, doc, extras = {}) {
-    const attachment = await licenseAttachmentService.buildView(doc, {
+    const attachments = await licenseAttachmentService.buildViews(doc, {
       canDownload: true,
       canEdit: true,
       forceFreeze: true
     });
-    const frozen = licenseAttachmentService.isFrozen(attachment, doc)
-      || Boolean(attachment?.frozen);
+    const frozen = licenseAttachmentService.documentIsFrozen(doc)
+      || attachments.some((row) => row.frozen);
+    const selectedType = normalizeSelectedType(extras.formValues?.documentType || req.query.type || "beat_license");
+    const selected = attachments.find((row) => row.documentType === selectedType) || null;
     return res.render("license-attachment", {
       user: req.webUser,
       doc,
       songTitle: doc.payload?.songTitle || "Untitled song",
       status: doc.status,
-      attachment,
+      attachments,
+      attachment: selected,
       frozen,
       maxBytes: licenseAttachmentService.MAX_ATTACHMENT_BYTES,
+      licensePacketChecksum: licenseAttachmentService.licensePacketChecksum(attachments),
       error: extras.error || null,
       notice: extras.notice || null,
-      formValues: extras.formValues || attachment || {
-        documentType: "beat_license",
+      formValues: extras.formValues || selected || {
+        documentType: selectedType,
         exclusivity: "nonexclusive",
         producerCredit: "",
         producerFee: "",
@@ -83,25 +86,30 @@ function registerLicenseAttachmentRoutes(app, {
     });
   }
 
-  app.get("/split-sheet/:id/license", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
-    const doc = await loadOwnedSheet(req, res);
-    if (!doc) return;
-    return renderManagePage(req, res, doc, {
-      notice: String(req.query.notice || "")
-    });
-  });
+  function normalizeSelectedType(value) {
+    const key = String(value || "").trim().toLowerCase();
+    return key === "producer_agreement" ? "producer_agreement" : "beat_license";
+  }
 
-  app.post("/split-sheet/:id/license", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
-    const doc = await loadOwnedSheet(req, res);
-    if (!doc) return;
-    try {
-      const saved = await licenseAttachmentService.upsertForSubmission(doc, req.body, {
-        ownerUserId: req.webUser.id,
-        file: req.body?.dataUrl || req.body?.licenseDataUrl
-          ? {
-            dataUrl: req.body.dataUrl || req.body.licenseDataUrl,
-            filename: req.body.filename || req.body.licenseFilename || ""
-          }
+  async function saveAttachmentWithRaceGuard(docId, body, ownerUserId) {
+    if (typeof updateSubmissionWithRetry !== "function") {
+      const doc = await loadSubmission(docId);
+      const saved = await licenseAttachmentService.upsertForSubmission(doc, body, {
+        ownerUserId,
+        file: body?.dataUrl || body?.licenseDataUrl
+          ? { dataUrl: body.dataUrl || body.licenseDataUrl, filename: body.filename || body.licenseFilename || "" }
+          : null
+      });
+      return { saved, doc };
+    }
+
+    const result = await updateSubmissionWithRetry(docId, async (doc) => {
+      // Re-check freeze on the freshly loaded submission so a concurrent signature
+      // cannot be overwritten by a stale license audit write.
+      const saved = await licenseAttachmentService.upsertForSubmission(doc, body, {
+        ownerUserId,
+        file: body?.dataUrl || body?.licenseDataUrl
+          ? { dataUrl: body.dataUrl || body.licenseDataUrl, filename: body.filename || body.licenseFilename || "" }
           : null
       });
       if (typeof appendAuditEvent === "function") {
@@ -112,14 +120,31 @@ function registerLicenseAttachmentRoutes(app, {
           contentSha256: saved.contentSha256,
           frozen: Boolean(saved.frozenAt)
         });
-        doc.updatedAt = nowIso();
-        await saveSubmissionRow(doc);
       }
+      return { saved };
+    });
+    return { saved: result.saved, doc: result.doc };
+  }
+
+  app.get("/split-sheet/:id/license", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
+    const doc = await loadOwnedSheet(req, res);
+    if (!doc) return;
+    return renderManagePage(req, res, doc, {
+      notice: String(req.query.notice || "")
+    });
+  });
+
+  app.post("/split-sheet/:id/license", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
+    const owned = await loadOwnedSheet(req, res);
+    if (!owned) return;
+    try {
+      const { saved } = await saveAttachmentWithRaceGuard(owned.id, req.body, req.webUser.id);
       const notice = saved.frozenAt
         ? "License attachment is locked with the signed sheet."
         : "License terms and file saved.";
-      return res.redirect(`/split-sheet/${encodeURIComponent(doc.id)}/license?notice=${encodeURIComponent(notice)}`);
+      return res.redirect(`/split-sheet/${encodeURIComponent(owned.id)}/license?type=${encodeURIComponent(saved.documentType)}&notice=${encodeURIComponent(notice)}`);
     } catch (error) {
+      const doc = await loadSubmission(owned.id) || owned;
       return renderManagePage(req, res, doc, {
         error: error.message || "Could not save license attachment.",
         formValues: {
@@ -145,27 +170,31 @@ function registerLicenseAttachmentRoutes(app, {
       (req.webUser && (canAccessSplitSheet(doc, req.webUser) || canReadSharedSplitSheet(doc, req.webUser)))
       || (req.isAdmin)
     );
-    // Signer capability token: ?signerToken= matches a contributor invite token.
+    // Per-contributor invite/QR signer token only. Shared studio QR session tokens
+    // must not unlock private license files or producer-fee documents.
     const signerToken = String(req.query.signerToken || "").trim();
     const signerAllowed = Boolean(
       signerToken
       && (doc.payload?.contributors || []).some((contributor) => contributor.signerToken === signerToken)
     );
-    const sessionToken = String(req.query.sessionToken || "").trim();
-    const sessionAllowed = Boolean(
-      sessionToken
-      && doc.payload?.sessionSignToken
-      && sessionToken === doc.payload.sessionSignToken
-    );
 
-    if (!allowed && !signerAllowed && !sessionAllowed) {
+    if (!allowed && !signerAllowed) {
       if (!req.webUser) {
         return res.redirect(`/login?next=${encodeURIComponent(req.originalUrl || `/split-sheet/${req.params.id}/license/file`)}`);
       }
       return unauthorizedFile(res);
     }
 
-    const attachment = await licenseAttachmentService.getForSubmission(doc.id);
+    const type = String(req.query.type || "").trim();
+    const attachmentId = String(req.query.attachmentId || "").trim();
+    let attachment = null;
+    if (attachmentId) {
+      const listed = await licenseAttachmentService.listForSubmission(doc.id);
+      attachment = listed.find((row) => row.id === attachmentId) || null;
+    }
+    if (!attachment) {
+      attachment = await licenseAttachmentService.getForSubmission(doc.id, type);
+    }
     if (!attachment) return unauthorizedFile(res);
     await licenseAttachmentService.freezeIfNeeded(doc.id, doc);
 
@@ -190,12 +219,19 @@ function registerLicenseAttachmentRoutes(app, {
       return apiError(res, 403, "You do not have access to this split sheet.");
     }
     const canManage = canAccessSplitSheet(doc, req.apiUser);
-    const view = await licenseAttachmentService.buildView(doc, {
+    const attachments = await licenseAttachmentService.buildViews(doc, {
       canDownload: true,
       canEdit: canManage,
       forceFreeze: true
     });
-    return res.json({ ok: true, enabled: true, license: view });
+    return res.json({
+      ok: true,
+      enabled: true,
+      licensePacketChecksum: licenseAttachmentService.licensePacketChecksum(attachments),
+      licenses: attachments,
+      // Back-compat for earlier single-attachment clients.
+      license: attachments[0] || null
+    });
   });
 
   app.put("/api/split-sheets/:id/license", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
@@ -205,26 +241,19 @@ function registerLicenseAttachmentRoutes(app, {
       return apiError(res, 403, "Only the owner can update the license attachment.");
     }
     try {
-      const saved = await licenseAttachmentService.upsertForSubmission(doc, req.body || {}, {
-        ownerUserId: req.apiUser.id
-      });
-      if (typeof appendAuditEvent === "function") {
-        appendAuditEvent(doc, {
-          type: "license-attachment-saved",
-          attachmentId: saved.id,
-          documentType: saved.documentType,
-          contentSha256: saved.contentSha256,
-          via: "api"
-        });
-        doc.updatedAt = nowIso();
-        await saveSubmissionRow(doc);
-      }
-      const view = await licenseAttachmentService.buildView(doc, {
+      const { saved } = await saveAttachmentWithRaceGuard(doc.id, req.body || {}, req.apiUser.id);
+      const fresh = await loadSubmission(doc.id);
+      const attachments = await licenseAttachmentService.buildViews(fresh, {
         canDownload: true,
         canEdit: true,
         forceFreeze: true
       });
-      return res.json({ ok: true, license: view });
+      return res.json({
+        ok: true,
+        license: attachments.find((row) => row.id === saved.id) || attachments[0] || null,
+        licenses: attachments,
+        licensePacketChecksum: licenseAttachmentService.licensePacketChecksum(attachments)
+      });
     } catch (error) {
       return apiError(res, error.statusCode || 500, error.message || "Failed to save license attachment.");
     }
@@ -233,23 +262,34 @@ function registerLicenseAttachmentRoutes(app, {
   return { enabled: true };
 }
 
-/**
- * Helper for sign / vault / success pages. Safe no-op when feature is off.
- */
 async function licenseAttachmentLocals(licenseAttachmentService, doc, options = {}) {
-  if (!licenseAttachmentService || !doc) return { licenseAttachmentsEnabled: false, licenseAttachment: null };
+  if (!licenseAttachmentService || !doc) {
+    return {
+      licenseAttachmentsEnabled: false,
+      licenseAttachment: null,
+      licenseAttachments: [],
+      licensePacketChecksum: ""
+    };
+  }
   try {
-    const view = await licenseAttachmentService.buildView(doc, {
+    const attachments = await licenseAttachmentService.buildViews(doc, {
       canDownload: Boolean(options.canDownload),
       canEdit: Boolean(options.canEdit),
       forceFreeze: true
     });
     return {
       licenseAttachmentsEnabled: true,
-      licenseAttachment: view
+      licenseAttachment: attachments[0] || null,
+      licenseAttachments: attachments,
+      licensePacketChecksum: licenseAttachmentService.licensePacketChecksum(attachments)
     };
   } catch {
-    return { licenseAttachmentsEnabled: true, licenseAttachment: null };
+    return {
+      licenseAttachmentsEnabled: true,
+      licenseAttachment: null,
+      licenseAttachments: [],
+      licensePacketChecksum: licenseAttachmentService.licensePacketChecksum([])
+    };
   }
 }
 
