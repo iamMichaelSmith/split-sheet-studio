@@ -6,6 +6,7 @@
   <meta name="referrer" content="strict-origin">
   <title>Review and sign | Split Sheet Studio</title>
   <link rel="stylesheet" href="/style.css?v=3">
+  <% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled) { %><link rel="stylesheet" href="/license-attachments.css"><% } %>
   <%- include('partials/analytics') %>
   <%- include('partials/site-icons') %>
 </head>
@@ -27,6 +28,12 @@
       </div>
       <p class="small">Submission ID: <%= doc.id %></p>
     </div>
+
+    <% if ((typeof licenseAttachments !== 'undefined' && licenseAttachments && licenseAttachments.length) || (typeof licenseAttachment !== 'undefined' && licenseAttachment)) { %>
+    <div class="card">
+      <%- include('partials/license-attachment-review', { licenseAttachments: typeof licenseAttachments !== 'undefined' ? licenseAttachments : null, licenseAttachment: typeof licenseAttachment !== 'undefined' ? licenseAttachment : null, signerToken: signer.signerToken || null, showDownload: true }) %>
+    </div>
+    <% } %>
 
     <div class="card">
       <h2>Proposed ownership</h2>
@@ -53,6 +60,7 @@
 
     <form method="post" class="card signer-form" id="signerForm">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
+      <input type="hidden" name="licensePacketChecksum" value="<%= typeof licensePacketChecksum !== 'undefined' ? (licensePacketChecksum || '') : '' %>">
       <h2>Confirm and sign</h2>
       <p class="small">Complete any missing contributor details first. These details will appear in the final locked split sheet PDF. Phone and address are optional.</p>
       <div class="row">

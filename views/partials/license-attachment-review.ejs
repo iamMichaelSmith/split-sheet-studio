@@ -1,0 +1,49 @@
+<% const reviewList = (typeof licenseAttachments !== 'undefined' && Array.isArray(licenseAttachments) && licenseAttachments.length)
+  ? licenseAttachments
+  : ((typeof licenseAttachment !== 'undefined' && licenseAttachment) ? [licenseAttachment] : []); %>
+<% if (reviewList.length) { %>
+<section class="license-review" aria-label="Attached beat license or producer agreement">
+  <% reviewList.forEach(function(item){ %>
+    <div class="license-review-item">
+      <div class="timeline-top">
+        <div>
+          <div class="stat-label">Attached deal</div>
+          <h3><%= item.documentTypeLabel %></h3>
+          <p class="small">Recorded alongside this split sheet for the parties to review. Advisory flags never change the ownership percentages below.</p>
+        </div>
+        <% if (item.frozen) { %><span class="pill status-signed">Locked</span><% } %>
+      </div>
+
+      <div class="license-review-grid">
+        <div><span class="small">Exclusivity</span><strong><%= item.exclusivityLabel || '—' %></strong></div>
+        <div><span class="small">Producer credit</span><strong><%= item.producerCredit || '—' %></strong></div>
+        <div><span class="small">Producer fee</span><strong><%= item.producerFee || '—' %></strong></div>
+        <div><span class="small">Master participation</span><strong><%= item.masterParticipation == null ? '—' : (item.masterParticipation + '%') %></strong></div>
+        <div><span class="small">Publishing allocation</span><strong><%= item.publishingAllocation == null ? '—' : (item.publishingAllocation + '%') %></strong></div>
+        <div><span class="small">Expires</span><strong><%= item.licenseExpiration || '—' %></strong></div>
+      </div>
+
+      <% if (item.sampleRestrictions) { %>
+        <p class="small"><b>Sample restrictions:</b> <%= item.sampleRestrictions %></p>
+      <% } %>
+      <% if (item.usageRestrictions) { %>
+        <p class="small"><b>Usage restrictions:</b> <%= item.usageRestrictions %></p>
+      <% } %>
+
+      <% if (item.hasFile && showDownload) { %>
+        <% const downloadHref = item.downloadPath
+          + (typeof signerToken === 'string' && signerToken ? ((item.downloadPath.includes('?') ? '&' : '?') + 'signerToken=' + encodeURIComponent(signerToken)) : ''); %>
+        <p class="small">Original file: <b><%= item.originalFilename %></b>
+          · <a href="<%= downloadHref %>">Download private copy</a>
+        </p>
+      <% } else if (item.hasFile) { %>
+        <p class="small">Original file on file: <b><%= item.originalFilename %></b></p>
+      <% } %>
+
+      <% if (item.conflicts && item.conflicts.length) { %>
+        <%- include('license-conflict-flags', { conflicts: item.conflicts }) %>
+      <% } %>
+    </div>
+  <% }) %>
+</section>
+<% } %>

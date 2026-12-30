@@ -56,6 +56,13 @@
       </div>
     </div>
 
+    <% if (typeof licenseAttachment !== 'undefined' && licenseAttachment) { %>
+      <div class="card">
+        <link rel="stylesheet" href="/license-attachments.css">
+        <%- include('partials/license-attachment-review', { licenseAttachment, signerToken: null, sessionToken: null, showDownload: true }) %>
+      </div>
+    <% } %>
+
     <% if (revisionUrl) { %>
       <div class="card">
         <h3>Revision request link</h3>

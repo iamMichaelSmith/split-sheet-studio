@@ -60,7 +60,7 @@ The design goal is to keep the workflow logic centralized while allowing differe
 - `ECR` -> image storage
 - `RDS PostgreSQL` -> hosted relational persistence
 - `ElastiCache Redis` -> shared session store
-- `S3` -> final PDF storage
+- `S3` -> final PDF storage (and optional private license attachments when enabled)
 - `SES` -> transactional email
 - `Secrets Manager` -> runtime secrets
 - `CloudWatch Logs` -> container logs

@@ -1,0 +1,14 @@
+<% if (typeof conflicts !== 'undefined' && conflicts && conflicts.length) { %>
+  <div class="license-conflict-panel" role="status">
+    <div class="stat-label">Advisory review flags</div>
+    <p class="small">These notes highlight apparent differences between the attached license terms and the proposed splits. They never change percentages and never block signing without your review.</p>
+    <ul class="license-conflict-list">
+      <% conflicts.forEach(function(flag){ %>
+        <li class="license-conflict-item severity-<%= flag.severity || 'advisory' %>">
+          <span class="pill"><%= flag.severity === 'info' ? 'Info' : 'Review' %></span>
+          <span><%= flag.message %></span>
+        </li>
+      <% }) %>
+    </ul>
+  </div>
+<% } %>

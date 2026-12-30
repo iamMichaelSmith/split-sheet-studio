@@ -1,0 +1,130 @@
+<% if (typeof licenseAttachmentsEnabled !== 'undefined' && licenseAttachmentsEnabled) { %>
+<section class="card license-create-panel" id="licenseCreatePanel" data-license-create>
+  <div class="timeline-top">
+    <div>
+      <div class="stat-label">Optional deal packet</div>
+      <h3>Beat license &amp; producer agreement</h3>
+      <p class="small">Attach the original docs and record terms before anyone signs. Conflict flags are advisory only and never change ownership percentages.</p>
+    </div>
+  </div>
+
+  <% const beatPrefill = (typeof prefill !== 'undefined' && prefill && prefill.licenseBeat) ? prefill.licenseBeat : null; %>
+  <% const producerPrefill = (typeof prefill !== 'undefined' && prefill && prefill.licenseProducer) ? prefill.licenseProducer : null; %>
+
+  <details class="license-create-block" <%= beatPrefill ? 'open' : '' %>>
+    <summary>Beat license</summary>
+    <label class="agreement-check">
+      <input type="checkbox" name="licenseBeatEnabled" value="yes" data-license-enable="beat" <%= beatPrefill ? 'checked' : '' %>>
+      <span>Attach a beat license to this split sheet</span>
+    </label>
+    <div class="license-create-fields" data-license-fields="beat" <%= beatPrefill ? '' : 'hidden' %>>
+      <div class="row">
+        <div>
+          <label>Exclusivity</label>
+          <select name="licenseBeatExclusivity">
+            <option value="nonexclusive" <%= !beatPrefill || beatPrefill.exclusivity !== 'exclusive' ? 'selected' : '' %>>Nonexclusive</option>
+            <option value="exclusive" <%= beatPrefill && beatPrefill.exclusivity === 'exclusive' ? 'selected' : '' %>>Exclusive</option>
+          </select>
+        </div>
+        <div>
+          <label>Producer credit</label>
+          <input name="licenseBeatProducerCredit" value="<%= beatPrefill ? (beatPrefill.producerCredit || '') : '' %>" maxlength="200" placeholder="Prod. by …">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Producer fee</label>
+          <input name="licenseBeatProducerFee" value="<%= beatPrefill ? (beatPrefill.producerFee || '') : '' %>" maxlength="80" placeholder="$500 lease">
+        </div>
+        <div>
+          <label>License expiration</label>
+          <input name="licenseBeatExpiration" value="<%= beatPrefill ? (beatPrefill.licenseExpiration || '') : '' %>" placeholder="YYYY-MM-DD or perpetual">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Master participation %</label>
+          <input type="number" min="0" max="100" step="0.01" name="licenseBeatMasterParticipation" value="<%= beatPrefill && beatPrefill.masterParticipation != null ? beatPrefill.masterParticipation : '' %>">
+        </div>
+        <div>
+          <label>Publishing allocation %</label>
+          <input type="number" min="0" max="100" step="0.01" name="licenseBeatPublishingAllocation" value="<%= beatPrefill && beatPrefill.publishingAllocation != null ? beatPrefill.publishingAllocation : '' %>">
+        </div>
+      </div>
+      <label>Sample restrictions</label>
+      <textarea name="licenseBeatSampleRestrictions" rows="2" maxlength="2000"><%= beatPrefill ? (beatPrefill.sampleRestrictions || '') : '' %></textarea>
+      <label>Usage restrictions</label>
+      <textarea name="licenseBeatUsageRestrictions" rows="2" maxlength="2000"><%= beatPrefill ? (beatPrefill.usageRestrictions || '') : '' %></textarea>
+      <label>Original beat license file</label>
+      <p class="small">PDF, PNG, or JPG · max 5MB · private authorized download only.</p>
+      <input type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" data-license-file="beat">
+      <input type="hidden" name="licenseBeatDataUrl" value="" data-draft-ignore="1">
+      <input type="hidden" name="licenseBeatFilename" value="" data-draft-ignore="1">
+      <% if (beatPrefill && beatPrefill.originalFilename) { %>
+        <p class="small">Prior file on revision source: <b><%= beatPrefill.originalFilename %></b>. Choose a file only if replacing it.</p>
+      <% } %>
+    </div>
+  </details>
+
+  <details class="license-create-block" <%= producerPrefill ? 'open' : '' %>>
+    <summary>Producer agreement</summary>
+    <label class="agreement-check">
+      <input type="checkbox" name="licenseProducerEnabled" value="yes" data-license-enable="producer" <%= producerPrefill ? 'checked' : '' %>>
+      <span>Attach a producer agreement to this split sheet</span>
+    </label>
+    <div class="license-create-fields" data-license-fields="producer" <%= producerPrefill ? '' : 'hidden' %>>
+      <div class="row">
+        <div>
+          <label>Exclusivity</label>
+          <select name="licenseProducerExclusivity">
+            <option value="nonexclusive" <%= !producerPrefill || producerPrefill.exclusivity !== 'exclusive' ? 'selected' : '' %>>Nonexclusive</option>
+            <option value="exclusive" <%= producerPrefill && producerPrefill.exclusivity === 'exclusive' ? 'selected' : '' %>>Exclusive</option>
+          </select>
+        </div>
+        <div>
+          <label>Producer credit</label>
+          <input name="licenseProducerProducerCredit" value="<%= producerPrefill ? (producerPrefill.producerCredit || '') : '' %>" maxlength="200">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Producer fee</label>
+          <input name="licenseProducerProducerFee" value="<%= producerPrefill ? (producerPrefill.producerFee || '') : '' %>" maxlength="80">
+        </div>
+        <div>
+          <label>Agreement expiration</label>
+          <input name="licenseProducerExpiration" value="<%= producerPrefill ? (producerPrefill.licenseExpiration || '') : '' %>">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Master participation %</label>
+          <input type="number" min="0" max="100" step="0.01" name="licenseProducerMasterParticipation" value="<%= producerPrefill && producerPrefill.masterParticipation != null ? producerPrefill.masterParticipation : '' %>">
+        </div>
+        <div>
+          <label>Publishing allocation %</label>
+          <input type="number" min="0" max="100" step="0.01" name="licenseProducerPublishingAllocation" value="<%= producerPrefill && producerPrefill.publishingAllocation != null ? producerPrefill.publishingAllocation : '' %>">
+        </div>
+      </div>
+      <label>Sample restrictions</label>
+      <textarea name="licenseProducerSampleRestrictions" rows="2" maxlength="2000"><%= producerPrefill ? (producerPrefill.sampleRestrictions || '') : '' %></textarea>
+      <label>Usage restrictions</label>
+      <textarea name="licenseProducerUsageRestrictions" rows="2" maxlength="2000"><%= producerPrefill ? (producerPrefill.usageRestrictions || '') : '' %></textarea>
+      <label>Original producer agreement file</label>
+      <p class="small">PDF, PNG, or JPG · max 5MB · private authorized download only.</p>
+      <input type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" data-license-file="producer">
+      <input type="hidden" name="licenseProducerDataUrl" value="" data-draft-ignore="1">
+      <input type="hidden" name="licenseProducerFilename" value="" data-draft-ignore="1">
+      <% if (producerPrefill && producerPrefill.originalFilename) { %>
+        <p class="small">Prior file on revision source: <b><%= producerPrefill.originalFilename %></b>. Choose a file only if replacing it.</p>
+      <% } %>
+    </div>
+  </details>
+
+  <div id="licenseCreateFlags" class="license-conflict-panel" hidden>
+    <div class="stat-label">Advisory review flags</div>
+    <p class="small">These notes compare the license terms above with the proposed splits. They never change percentages.</p>
+    <ul class="license-conflict-list" id="licenseCreateFlagList"></ul>
+  </div>
+</section>
+<% } %>

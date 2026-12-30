@@ -340,6 +340,7 @@ Still pending before a polished commercial release:
 - [`docs/security.md`](./docs/security.md)
 - [`docs/ops.md`](./docs/ops.md)
 - [`docs/email-automation.md`](./docs/email-automation.md)
+- [`docs/license-attachments.md`](./docs/license-attachments.md)
 
 ## Summary
 
