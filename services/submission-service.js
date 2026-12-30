@@ -44,6 +44,7 @@ function submissionToRow(submission) {
 }
 
 function createSqliteAdapter(db) {
+  let sqliteTxChain = Promise.resolve();
   db.exec(`
     CREATE TABLE IF NOT EXISTS submissions (
       id TEXT PRIMARY KEY,
@@ -168,47 +169,52 @@ function createSqliteAdapter(db) {
       return submissions.filter((submission) => submission.type === type);
     },
     async runInTransaction(work) {
-      // Manual BEGIN/COMMIT so awaited work stays inside the same SQLite transaction.
-      db.exec("BEGIN IMMEDIATE");
-      const ops = {
-        createSubmission: (submission) => {
-          upsertStmt.run(submissionToRow(submission));
-          return rowToSubmission(getByIdStmt.get(submission.id));
-        },
-        saveSubmission: (submission) => {
-          upsertStmt.run(submissionToRow(submission));
-          return rowToSubmission(getByIdStmt.get(submission.id));
-        },
-        saveSubmissionIfUnchanged: (submission, expectedUpdatedAt) => {
-          const row = submissionToRow(submission);
-          const result = db.prepare(`
-            UPDATE submissions SET
-              type = @type,
-              status = @status,
-              owner_user_id = @ownerUserId,
-              owner_email = @ownerEmail,
-              created_at = @createdAt,
-              updated_at = @updatedAt,
-              ip = @ip,
-              user_agent = @userAgent,
-              last_reminder_run_json = @lastReminderRunJson,
-              payload_json = @payloadJson
-            WHERE id = @id AND updated_at = @expectedUpdatedAt
-          `).run({ ...row, expectedUpdatedAt });
-          if (result.changes < 1) return null;
-          return rowToSubmission(getByIdStmt.get(submission.id));
-        },
-        getSubmission: (id) => rowToSubmission(getByIdStmt.get(id)),
-        deleteSubmission: (id) => deleteByIdStmt.run(id).changes > 0
+      // Serialize transactions so interleaved awaits cannot join or collide with an open one.
+      const run = async () => {
+        db.exec("BEGIN IMMEDIATE");
+        const ops = {
+          createSubmission: (submission) => {
+            upsertStmt.run(submissionToRow(submission));
+            return rowToSubmission(getByIdStmt.get(submission.id));
+          },
+          saveSubmission: (submission) => {
+            upsertStmt.run(submissionToRow(submission));
+            return rowToSubmission(getByIdStmt.get(submission.id));
+          },
+          saveSubmissionIfUnchanged: (submission, expectedUpdatedAt) => {
+            const row = submissionToRow(submission);
+            const result = db.prepare(`
+              UPDATE submissions SET
+                type = @type,
+                status = @status,
+                owner_user_id = @ownerUserId,
+                owner_email = @ownerEmail,
+                created_at = @createdAt,
+                updated_at = @updatedAt,
+                ip = @ip,
+                user_agent = @userAgent,
+                last_reminder_run_json = @lastReminderRunJson,
+                payload_json = @payloadJson
+              WHERE id = @id AND updated_at = @expectedUpdatedAt
+            `).run({ ...row, expectedUpdatedAt });
+            if (result.changes < 1) return null;
+            return rowToSubmission(getByIdStmt.get(submission.id));
+          },
+          getSubmission: (id) => rowToSubmission(getByIdStmt.get(id)),
+          deleteSubmission: (id) => deleteByIdStmt.run(id).changes > 0
+        };
+        try {
+          const result = await work(ops);
+          db.exec("COMMIT");
+          return result;
+        } catch (error) {
+          try { db.exec("ROLLBACK"); } catch {}
+          throw error;
+        }
       };
-      try {
-        const result = await work(ops);
-        db.exec("COMMIT");
-        return result;
-      } catch (error) {
-        try { db.exec("ROLLBACK"); } catch {}
-        throw error;
-      }
+      const pending = sqliteTxChain.then(run, run);
+      sqliteTxChain = pending.then(() => undefined, () => undefined);
+      return pending;
     }
   };
 }

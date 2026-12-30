@@ -12,7 +12,7 @@ const Stripe = require("stripe");
 const nodemailer = require("nodemailer");
 const PDFDocument = require("pdfkit");
 const SVGtoPDF = require("svg-to-pdfkit");
-const { S3Client, PutObjectCommand, GetObjectCommand, HeadBucketCommand } = require("@aws-sdk/client-s3");
+const { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, HeadBucketCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { SESv2Client, SendEmailCommand, ListEmailIdentitiesCommand } = require("@aws-sdk/client-sesv2");
 const { RedisStore } = require("connect-redis");
@@ -90,7 +90,11 @@ const {
   hasSignedContributor,
   isCompletedDocument,
   sharesAreFrozen,
-  signatureMatchesAgreement
+  signatureMatchesAgreement,
+  stampAgreementBinding,
+  stripClientLegacyBindingMarkers,
+  AGREEMENT_BINDING_VERSION,
+  isLegacyAgreementBinding
 } = require("./services/agreement-integrity");
 const { validateSignatureImage } = require("./services/signature-image");
 const {
@@ -496,6 +500,10 @@ function parsePdfAccessToken(rawToken) {
   return { legacy: true, token: value };
 }
 const PDF_LEGACY_GRACE_DAYS = Number(process.env.PDF_LEGACY_LINK_GRACE_DAYS || 90);
+// Grace window starts at this rollout instant so every existing customer gets the full period.
+const PDF_LEGACY_ROLLOUT_AT = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "2026-12-30T00:00:00.000Z").trim();
+const REVISION_PENDING_TTL_DAYS = Math.max(1, Number(process.env.REVISION_PENDING_TTL_DAYS || 30));
+const finalPdfRegenInFlight = new Map();
 function documentAllowsLegacyPdfToken(doc) {
   // Permanent v0 tokens only for pre-v2 documents still inside the grace window.
   const version = Number(doc?.payload?.pdfLinkVersion || 0);
@@ -511,10 +519,10 @@ function scheduleLegacyPdfExpiration(doc) {
   if (Number(doc.payload.pdfLinkVersion || 0) >= 2) return doc;
   if (!doc.payload.pdfLegacyLinksExpireAt) {
     const days = Number.isFinite(PDF_LEGACY_GRACE_DAYS) && PDF_LEGACY_GRACE_DAYS > 0 ? PDF_LEGACY_GRACE_DAYS : 90;
-    // Anchor to document creation so the grace window is stable across requests without a write.
-    const baseMs = Date.parse(doc.createdAt || doc.payload.completedAt || "") || Date.now();
+    const rolloutMs = Date.parse(PDF_LEGACY_ROLLOUT_AT);
+    const baseMs = Number.isFinite(rolloutMs) ? rolloutMs : Date.now();
     doc.payload.pdfLegacyLinksExpireAt = new Date(baseMs + (days * 24 * 60 * 60 * 1000)).toISOString();
-    doc.payload.pdfLegacyLinkPolicy = `Permanent pre-v2 download tokens remain valid until ${doc.payload.pdfLegacyLinksExpireAt}. After that date, request a fresh link or download from the vault. Revisions revoke prior tokens immediately.`;
+    doc.payload.pdfLegacyLinkPolicy = `Permanent pre-v2 download tokens remain valid until ${doc.payload.pdfLegacyLinksExpireAt}. After that date, request a fresh link or download from the vault. Completing a revision archives the previous record and revokes its emailed links.`;
   }
   return doc;
 }
@@ -1880,6 +1888,60 @@ async function streamStoredFinalPdf(docJson, res, options = {}) {
   return true;
 }
 
+function isS3NotFoundError(error) {
+  const status = Number(error?.$metadata?.httpStatusCode || 0);
+  const name = String(error?.name || error?.Code || "");
+  return status === 404 || name === "NotFound" || name === "NoSuchKey";
+}
+
+async function storedFinalPdfMissing(docJson) {
+  if (fs.existsSync(splitPdfPath(docJson.id))) return false;
+  const remotePdf = docJson?.payload?.finalPdfStorage;
+  if (!remotePdf || remotePdf.provider !== "s3" || !remotePdf.bucket || !remotePdf.key || !s3Client) {
+    return true;
+  }
+  try {
+    await s3Client.send(new HeadObjectCommand({
+      Bucket: remotePdf.bucket,
+      Key: remotePdf.key
+    }));
+    return false;
+  } catch (error) {
+    if (isS3NotFoundError(error)) return true;
+    const wrapped = new Error(error.message || "Transient PDF storage error");
+    wrapped.code = "PDF_STORAGE_TRANSIENT";
+    wrapped.cause = error;
+    throw wrapped;
+  }
+}
+
+async function regenerateMissingFinalPdf(docJson) {
+  const existing = finalPdfRegenInFlight.get(docJson.id);
+  if (existing) return existing;
+  const work = (async () => {
+    const expectedUpdatedAt = docJson.updatedAt;
+    const recordedChecksum = String(docJson.payload?.auditChecksum || "").trim();
+    const regenerated = await generateFinalSplitPdf(docJson);
+    docJson.payload = docJson.payload || {};
+    if (!recordedChecksum) {
+      docJson.payload.auditChecksum = regenerated.auditChecksum;
+    }
+    docJson.updatedAt = nowIso();
+    const saved = await saveSubmissionIfUnchanged(docJson, expectedUpdatedAt);
+    if (!saved) {
+      const latest = await loadSubmission(docJson.id);
+      if (latest) Object.assign(docJson, latest);
+    }
+    return regenerated;
+  })();
+  finalPdfRegenInFlight.set(docJson.id, work);
+  try {
+    return await work;
+  } finally {
+    finalPdfRegenInFlight.delete(docJson.id);
+  }
+}
+
 async function initializeRuntime() {
   await redisReady;
   await databaseService.ping();
@@ -2024,7 +2086,6 @@ async function sendVerificationEmail({ user, token, expiresAt, next = '/account'
     return { ok: false, skipped: true, reason: "missing_verification_payload" };
   }
   const safeNext = safeRedirectPath(next);
-  // Query-form link (original). Testers must MIME-decode quoted-printable (=3D → =) before opening.
   const verifyUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&next=${encodeURIComponent(safeNext)}`;
   const emailResult = await sendEmail({
     to: [user.email],
@@ -2556,29 +2617,80 @@ function revisionUrlFor(doc) {
   return `${baseUrl}/split-sheet/revise/${doc.id}/${token}`;
 }
 
+function revisionIsAbandonedOrExpired(revision) {
+  if (!revision || revision.type !== "split-sheet") return true;
+  const status = String(revision.status || "").toLowerCase();
+  if (status === "archived" || status === "deleted") return true;
+  if (revision.payload?.revisionAbandonedAt) return true;
+  if (revision.payload?.revisionExpiresAt && isPast(revision.payload.revisionExpiresAt)) return true;
+  return false;
+}
+
+async function resolveBlockingActiveRevision(sourceDoc) {
+  const activeId = String(sourceDoc?.payload?.activeRevisionId || "").trim();
+  if (!activeId) return null;
+  const revision = await loadSubmission(activeId);
+  if (revisionIsAbandonedOrExpired(revision)) {
+    return { stale: true, revision };
+  }
+  return { stale: false, revision };
+}
+
 async function archiveSupersededSourceIfRevisionComplete(doc) {
-  const sourceId = String(doc?.payload?.revisionOfId || "").trim();
-  if (!sourceId || String(doc?.status || "").toLowerCase() !== "completed") return null;
-  const previous = await loadSubmission(sourceId);
-  if (!previous || previous.type !== "split-sheet") return null;
-  if (String(previous.status || "").toLowerCase() === "archived") return previous;
-  if (previous.payload?.activeRevisionId && previous.payload.activeRevisionId !== doc.id) return previous;
-  const previousStatus = previous.status;
-  previous.payload = previous.payload || {};
-  previous.status = "archived";
-  previous.payload.archivedAt = nowIso();
-  previous.payload.archivedFromStatus = previous.payload.archivedFromStatus || previousStatus;
-  previous.payload.supersededAt = previous.payload.supersededAt || nowIso();
-  previous.payload.revisionAuthorityNote =
-    "This agreement was superseded by a completed revision. The newer completed agreement is the authoritative record. Prior emailed PDF tokens remain revoked; vault owners can download a historical copy with a fresh link.";
-  revokePdfAccessLinks(previous);
-  appendAuditEvent(previous, {
-    type: "archived-by-completed-revision",
-    revisionId: doc.id
-  });
-  previous.updatedAt = nowIso();
-  await saveSubmissionRow(previous);
-  return previous;
+  if (!doc || String(doc.status || "").toLowerCase() !== "completed") return [];
+  const archived = [];
+  const seen = new Set();
+  let currentId = String(doc.payload?.revisionOfId || "").trim();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const previous = await loadSubmission(currentId);
+    if (!previous || previous.type !== "split-sheet") break;
+    previous.payload = previous.payload || {};
+    const activeId = String(previous.payload.activeRevisionId || "").trim();
+    if (activeId && activeId !== doc.id) {
+      const active = await loadSubmission(activeId);
+      const activeStatus = String(active?.status || "").toLowerCase();
+      if (active && !revisionIsAbandonedOrExpired(active) && activeStatus !== "completed" && activeStatus !== "archived") {
+        break;
+      }
+    }
+    previous.payload.activeRevisionId = null;
+    if (String(previous.status || "").toLowerCase() !== "archived") {
+      const previousStatus = previous.status;
+      previous.status = "archived";
+      previous.payload.archivedAt = nowIso();
+      previous.payload.archivedFromStatus = previous.payload.archivedFromStatus || previousStatus;
+      previous.payload.supersededAt = previous.payload.supersededAt || nowIso();
+      previous.payload.revisionAuthorityNote =
+        "This agreement was superseded by a completed revision. The newer completed agreement is the authoritative record. Prior emailed PDF tokens are revoked; vault owners can download a historical copy with a fresh link.";
+      revokePdfAccessLinks(previous);
+      appendAuditEvent(previous, {
+        type: "archived-by-completed-revision",
+        revisionId: doc.id
+      });
+      archived.push(previous);
+    }
+    previous.updatedAt = nowIso();
+    await saveSubmissionRow(previous);
+    currentId = String(previous.payload?.revisionOfId || "").trim();
+  }
+  return archived;
+}
+
+async function markDocumentCompleted(doc, { via = "signature" } = {}) {
+  doc.payload = doc.payload || {};
+  stripClientLegacyBindingMarkers(doc.payload);
+  stampAgreementBinding(doc.payload);
+  doc.status = "completed";
+  doc.payload.allPartiesAgree = true;
+  doc.payload.completedAt = doc.payload.completedAt || nowIso();
+  doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
+  ensurePdfAccessToken(doc);
+  appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: (doc.payload.contributors || []).length, via });
+  doc.updatedAt = nowIso();
+  await saveSubmissionRow(doc);
+  await archiveSupersededSourceIfRevisionComplete(doc);
+  return doc;
 }
 
 async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Completed", subjectPrefix = "Completed Split Sheet", auditType = "completion-email-sent" } = {}) {
@@ -2593,7 +2705,7 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   ]);
   const finalPdf = splitPdfPath(doc.id);
   const { auditChecksum } = await generateFinalSplitPdf(doc);
-  doc.payload.auditChecksum = auditChecksum;
+  if (!doc.payload.auditChecksum) doc.payload.auditChecksum = auditChecksum;
   const emailResult = await sendEmail({
     subject: `${subjectPrefix} - ${doc.payload.songTitle} (v${doc.payload.version})`,
     to: recipients,
@@ -2615,6 +2727,7 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   appendAuditEvent(doc, { type: auditType, deliveryStatus: emailResult.ok ? "sent" : "failed" });
   doc.updatedAt = nowIso();
   await saveSubmissionRow(doc);
+  // Archiving of prior revisions happens at completion time; keep this call idempotent.
   await archiveSupersededSourceIfRevisionComplete(doc);
   return { emailResult, recipients };
 }
@@ -3017,10 +3130,14 @@ async function createSplitSheetSubmission(input, req) {
     payload = ensureSessionQrOnPayload(payload);
   }
   payload.revisionToken = nanoid(22);
+  stripClientLegacyBindingMarkers(payload);
+  stampAgreementBinding(payload);
   const documentId = draft?.id || nanoid(10);
   if (revisionSource) {
     payload.revisionOfId = revisionSource.id;
     payload.revisionOfVersion = Number(revisionSource.payload.version || 1);
+    payload.revisionRootId = revisionSource.payload?.revisionRootId || revisionSource.payload?.revisionOfId || revisionSource.id;
+    payload.revisionExpiresAt = new Date(Date.now() + (REVISION_PENDING_TTL_DAYS * 24 * 60 * 60 * 1000)).toISOString();
     payload.supersedesPrevious = true;
     payload.auditTrail.push({
       type: "revision-created",
@@ -3047,16 +3164,24 @@ async function createSplitSheetSubmission(input, req) {
           error.code = "REVISION_SOURCE_CHANGED";
           throw error;
         }
-        if (latestPrevious.payload?.activeRevisionId && latestPrevious.payload.activeRevisionId !== documentId) {
-          const error = new Error("Another revision of this agreement is already in progress. Finish or abandon that revision first.");
-          error.statusCode = 409;
-          error.code = "REVISION_IN_PROGRESS";
-          throw error;
+        const activeId = String(latestPrevious.payload?.activeRevisionId || "").trim();
+        if (activeId && activeId !== documentId) {
+          const activeRevision = await tx.getSubmission(activeId);
+          if (activeRevision && !revisionIsAbandonedOrExpired(activeRevision)
+            && !["archived", "completed", "deleted"].includes(String(activeRevision.status || "").toLowerCase())) {
+            const error = new Error("Another revision of this agreement is already in progress. Finish or abandon that revision first.");
+            error.statusCode = 409;
+            error.code = "REVISION_IN_PROGRESS";
+            throw error;
+          }
+          latestPrevious.payload = latestPrevious.payload || {};
+          latestPrevious.payload.activeRevisionId = null;
         }
+        const replacementStatus = collectByInvite ? "pending-signatures" : "completed";
         const replacement = draft
           ? await tx.saveSubmission({
             ...draft,
-            status: collectByInvite ? "pending-signatures" : "completed",
+            status: replacementStatus,
             updatedAt: nowIso(),
             ip: requestIp(req),
             userAgent: req.headers["user-agent"],
@@ -3065,7 +3190,7 @@ async function createSplitSheetSubmission(input, req) {
           : await tx.createSubmission({
             id: documentId,
             type: "split-sheet",
-            status: collectByInvite ? "pending-signatures" : "completed",
+            status: replacementStatus,
             createdAt: nowIso(),
             updatedAt: nowIso(),
             ip: requestIp(req),
@@ -3075,13 +3200,15 @@ async function createSplitSheetSubmission(input, req) {
             payload
           });
 
-        if (String(process.env.TEST_INJECT_REVISION_FAILURE || "") === "before-supersede") {
+        if (String(process.env.NODE_ENV || "") === "test"
+          && String(process.env.TEST_INJECT_REVISION_FAILURE || "") === "before-supersede") {
           const injected = new Error("Injected revision storage failure");
           injected.statusCode = 500;
           injected.code = "INJECTED_REVISION_FAILURE";
           throw injected;
         }
 
+        const previousWasCompleted = String(latestPrevious.status || "").toLowerCase() === "completed";
         latestPrevious.payload = latestPrevious.payload || {};
         for (const contributor of latestPrevious.payload.contributors || []) {
           contributor.signerToken = nanoid(22);
@@ -3091,17 +3218,20 @@ async function createSplitSheetSubmission(input, req) {
           latestPrevious.payload.sessionSignToken = nanoid(28);
           latestPrevious.payload.sessionSignTokenExpiresAt = nowIso();
         }
-        revokePdfAccessLinks(latestPrevious);
+        // Keep emailed PDF access on the still-authoritative completed agreement.
+        if (!previousWasCompleted) {
+          revokePdfAccessLinks(latestPrevious);
+        }
         latestPrevious.payload.activeRevisionId = replacement.id;
-        latestPrevious.payload.revisionAuthorityNote = String(latestPrevious.status || "").toLowerCase() === "completed"
-          ? "The completed agreement remains the authoritative signed record until this revision is fully signed. Prior emailed PDF tokens for the completed record were revoked; vault owners can download a fresh link."
+        latestPrevious.payload.revisionAuthorityNote = previousWasCompleted
+          ? "A revision is in progress. This completed agreement remains the authoritative signed record until that revision is fully signed. Existing download links still work."
           : "This pending agreement was archived by a revision. Signers should use the new revision invite or QR links only.";
         appendAuditEvent(latestPrevious, {
           type: "superseded-by-revision",
           revisionId: replacement.id,
           previousStatus: latestPrevious.status
         });
-        if (String(latestPrevious.status || "").toLowerCase() === "pending-signatures") {
+        if (!previousWasCompleted) {
           latestPrevious.status = "archived";
           latestPrevious.payload.supersededAt = nowIso();
         }
@@ -3113,8 +3243,37 @@ async function createSplitSheetSubmission(input, req) {
           error.code = "REVISION_SOURCE_CHANGED";
           throw error;
         }
+
+        // If we revised a pending revision of a completed root, point the root at this replacement.
+        const rootId = String(latestPrevious.payload?.revisionOfId || latestPrevious.payload?.revisionRootId || "").trim();
+        if (rootId && rootId !== latestPrevious.id) {
+          const root = await tx.getSubmission(rootId);
+          if (root && String(root.status || "").toLowerCase() === "completed") {
+            root.payload = root.payload || {};
+            if (!root.payload.activeRevisionId || root.payload.activeRevisionId === latestPrevious.id
+              || revisionIsAbandonedOrExpired(await tx.getSubmission(root.payload.activeRevisionId || ""))) {
+              root.payload.activeRevisionId = replacement.id;
+              root.payload.revisionAuthorityNote =
+                "A revision is in progress. This completed agreement remains the authoritative signed record until that revision is fully signed. Existing download links still work.";
+              root.updatedAt = nowIso();
+              await tx.saveSubmission(root);
+            }
+          }
+        }
+
+        if (replacementStatus === "completed") {
+          replacement.payload = replacement.payload || {};
+          stampAgreementBinding(replacement.payload);
+          replacement.payload.completedAt = replacement.payload.completedAt || nowIso();
+          replacement.payload.agreementTermsChecksum = agreementTermsChecksum(replacement.payload);
+          ensurePdfAccessToken(replacement);
+          await tx.saveSubmission(replacement);
+        }
         return replacement;
       });
+      if (String(saved.status || "").toLowerCase() === "completed") {
+        await archiveSupersededSourceIfRevisionComplete(saved);
+      }
     } else {
       saved = draft
         ? await saveSubmissionRow({
@@ -3199,10 +3358,16 @@ async function createSplitSheetSubmission(input, req) {
     };
   } else {
     assertAllSignaturesMatchAgreement(saved.payload);
+    stripClientLegacyBindingMarkers(saved.payload);
+    stampAgreementBinding(saved.payload);
     saved.payload.agreementTermsChecksum = agreementTermsChecksum(saved.payload);
     ensurePdfAccessToken(saved);
+    saved.updatedAt = nowIso();
+    await saveSubmissionRow(saved);
+    // Archive superseded sources at completion time, before PDF/email side effects.
+    await archiveSupersededSourceIfRevisionComplete(saved);
     const { auditChecksum } = await generateFinalSplitPdf(saved);
-    saved.payload.auditChecksum = auditChecksum;
+    if (!saved.payload.auditChecksum) saved.payload.auditChecksum = auditChecksum;
     saved.updatedAt = nowIso();
     await saveSubmissionRow(saved);
     await saveApprovedCollaboratorsFromCompletedSplit(saved);
@@ -4557,6 +4722,85 @@ app.post("/account/branding/logo/delete", requireWebAuth, async (req, res) => {
   await brandingService.clearStudioLogo(req.webUser);
   return res.redirect("/account?tab=branding&branding=removed");
 });
+app.post("/account/split-sheets/:id/abandon-revision", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") {
+    return res.status(404).render("auth-message", {
+      title: "Split sheet not found",
+      message: "We could not find that split sheet.",
+      details: "It may have already been deleted or moved.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canAccessSplitSheet(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "You do not have access to abandon a revision for this split sheet.",
+      details: "Sign in with the account that created the split sheet.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+
+  let source = doc;
+  let revision = null;
+  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.activeRevisionId) {
+    revision = await loadSubmission(doc.payload.activeRevisionId);
+  } else if (doc.payload?.revisionOfId) {
+    revision = doc;
+    source = await loadSubmission(doc.payload.revisionOfId) || doc;
+  } else {
+    return res.status(409).render("auth-message", {
+      title: "No revision to abandon",
+      message: "This split sheet does not have an in-progress revision.",
+      details: "Create a revision from the vault when ownership needs to change.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+
+  if (!revision || revisionIsAbandonedOrExpired(revision)
+    || !["pending-signatures", "draft"].includes(String(revision.status || "").toLowerCase())) {
+    source.payload = source.payload || {};
+    source.payload.activeRevisionId = null;
+    source.payload.revisionAuthorityNote = String(source.status || "").toLowerCase() === "completed"
+      ? "This completed agreement is the authoritative signed record."
+      : source.payload.revisionAuthorityNote;
+    source.updatedAt = nowIso();
+    await saveSubmissionRow(source);
+    return res.redirect("/account?tab=vault&vault=revision-cleared");
+  }
+
+  revision.payload = revision.payload || {};
+  revision.status = "archived";
+  revision.payload.revisionAbandonedAt = nowIso();
+  revision.payload.archivedAt = nowIso();
+  revision.payload.archivedFromStatus = revision.payload.archivedFromStatus || "pending-signatures";
+  revision.payload.revisionAuthorityNote = "This revision was abandoned. The previous completed agreement remains authoritative.";
+  revokePdfAccessLinks(revision);
+  appendAuditEvent(revision, { type: "revision-abandoned", sourceId: source.id });
+  revision.updatedAt = nowIso();
+  await saveSubmissionRow(revision);
+
+  source.payload = source.payload || {};
+  if (source.payload.activeRevisionId === revision.id) {
+    source.payload.activeRevisionId = null;
+  }
+  if (String(source.status || "").toLowerCase() === "completed") {
+    source.payload.revisionAuthorityNote = "This completed agreement is the authoritative signed record.";
+  }
+  appendAuditEvent(source, { type: "active-revision-abandoned", revisionId: revision.id });
+  source.updatedAt = nowIso();
+  await saveSubmissionRow(source);
+  return res.redirect("/account?tab=vault&vault=revision-abandoned");
+});
 app.post("/account/split-sheets/:id/archive", requireWebAuth, async (req, res) => {
   const doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") {
@@ -4896,7 +5140,6 @@ async function handleEmailVerification(req, res, rawToken) {
   }
 }
 app.get("/verify-email", publicPageLimiter, (req, res) => handleEmailVerification(req, res, req.query.token));
-app.get("/verify-email/:token", publicPageLimiter, (req, res) => handleEmailVerification(req, res, req.params.token));
 app.get("/api/split-sheets", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
   const statusFilter = String(req.query.status || "").trim().toLowerCase();
   let docs = await submissionStore.listSubmissions({
@@ -5400,6 +5643,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     const finalizedNow = everyoneSigned && doc.status !== "completed";
     if (finalizedNow) {
       assertAllSignaturesMatchAgreement(doc.payload);
+      stripClientLegacyBindingMarkers(doc.payload);
+      stampAgreementBinding(doc.payload);
       doc.status = "completed";
       doc.payload.allPartiesAgree = true;
       doc.payload.completedAt = nowIso();
@@ -5463,6 +5708,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
   if (mutation.finalizedNow) {
+    // Archive prior agreements at completion time, before PDF/email side effects.
+    await archiveSupersededSourceIfRevisionComplete(mutation.doc);
     ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
       title: "All Signatures Completed",
       subjectPrefix: "Completed Split Sheet"
@@ -5792,6 +6039,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
     const finalizedNow = everyoneSigned && doc.status !== "completed";
     if (finalizedNow) {
       assertAllSignaturesMatchAgreement(doc.payload);
+      stripClientLegacyBindingMarkers(doc.payload);
+      stampAgreementBinding(doc.payload);
       doc.status = "completed";
       doc.payload.allPartiesAgree = true;
       doc.payload.completedAt = nowIso();
@@ -5907,6 +6156,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
   if (mutation.finalizedNow) {
+    await archiveSupersededSourceIfRevisionComplete(mutation.doc);
     ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
       title: "All Signatures Completed",
       subjectPrefix: "Completed Split Sheet"
@@ -6021,13 +6271,28 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
 
   const kind = pdfPurposeForDoc(docJson) === "final" ? "final" : "summary";
   if (await sendLocalFinalPdf(res, docJson, inline)) return;
+  let storageTransient = false;
   try {
     res.setHeader("Referrer-Policy", "no-referrer");
     if (await streamStoredFinalPdf(docJson, res, { inline })) {
       return;
     }
   } catch (error) {
+    storageTransient = !isS3NotFoundError(error);
     console.error(`Failed to stream final PDF from S3 for ${docJson.id}:`, error.message || error);
+    if (storageTransient) {
+      res.setHeader("Referrer-Policy", "strict-origin");
+      return res.status(503).render("auth-message", {
+        title: "Final PDF temporarily unavailable",
+        message: "The signed final agreement could not be retrieved right now.",
+        details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment, or request a fresh link to the email on the sheet.",
+        actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+        actionLabel: "Retry download",
+        debugLink: null,
+        supportEmail,
+        extraHtml: pdfRefreshFormHtml(docJson.id)
+      });
+    }
   }
 
   const isCompletedFinal = String(docJson.status || "").toLowerCase() === "completed"
@@ -6035,15 +6300,38 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
     || kind === "final";
   if (isCompletedFinal) {
     try {
-      // Rebuild the authoritative final packet from the stored signed payload when the file is missing.
-      const regenerated = await generateFinalSplitPdf(docJson);
-      docJson.payload = docJson.payload || {};
-      docJson.payload.auditChecksum = regenerated.auditChecksum;
-      docJson.updatedAt = nowIso();
-      await saveSubmissionRow(docJson);
+      const missing = await storedFinalPdfMissing(docJson);
+      if (!missing) {
+        res.setHeader("Referrer-Policy", "strict-origin");
+        return res.status(503).render("auth-message", {
+          title: "Final PDF temporarily unavailable",
+          message: "The signed final agreement could not be retrieved right now.",
+          details: "Storage reported the file is present but it could not be streamed. Retry in a moment.",
+          actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+          actionLabel: "Retry download",
+          debugLink: null,
+          supportEmail,
+          extraHtml: pdfRefreshFormHtml(docJson.id)
+        });
+      }
+      // Rebuild only when no stored final exists. Keep any recorded auditChecksum.
+      await regenerateMissingFinalPdf(docJson);
       if (await sendLocalFinalPdf(res, docJson, inline)) return;
     } catch (error) {
       console.error(`Failed to regenerate final PDF for ${docJson.id}:`, error.message || error);
+      if (error.code === "PDF_STORAGE_TRANSIENT") {
+        res.setHeader("Referrer-Policy", "strict-origin");
+        return res.status(503).render("auth-message", {
+          title: "Final PDF temporarily unavailable",
+          message: "The signed final agreement could not be retrieved right now.",
+          details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment.",
+          actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+          actionLabel: "Retry download",
+          debugLink: null,
+          supportEmail,
+          extraHtml: pdfRefreshFormHtml(docJson.id)
+        });
+      }
     }
     res.setHeader("Referrer-Policy", "strict-origin");
     return res.status(503).render("auth-message", {

@@ -1,4 +1,9 @@
-const { agreementTermsChecksum } = require("./agreement-integrity");
+const {
+  agreementTermsChecksum,
+  bindSignatureToAgreement,
+  stampAgreementBinding,
+  stripClientLegacyBindingMarkers
+} = require("./agreement-integrity");
 const { applyContributorFieldChoices } = require("./contributor-fields");
 
 class SplitSheetValidationError extends Error {
@@ -296,10 +301,19 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
   };
 
   // Bind any in-studio signatures to the exact ownership terms that were submitted.
-  const termsChecksum = agreementTermsChecksum(payload);
+  // Stamp binding version so new docs fail closed; strip any client legacy markers.
+  stripClientLegacyBindingMarkers(payload);
+  stampAgreementBinding(payload);
   payload.contributors = payload.contributors.map((contributor) => (
     contributor.signedAt
-      ? { ...contributor, signedAgreementChecksum: termsChecksum }
+      ? bindSignatureToAgreement(contributor, payload, {
+        signedAt: contributor.signedAt,
+        legalName: contributor.legalName,
+        email: contributor.email,
+        role: contributor.role,
+        identityMethod: "in_studio",
+        agreementVersion: contributor.agreementVersion || "remote-split-v1"
+      })
       : contributor
   ));
 

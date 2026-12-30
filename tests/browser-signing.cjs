@@ -212,9 +212,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     await other.close();
   }
 
-  // 2) Mixed 60/40 with invitee-first: collaborator signs before producer finishes in-studio pad
-  //    (create with invite for both, then invitee signs, then producer uses QR/session — 
-  //     product model uses per-card methods: producer in_studio + collab invite, invitee signs first.)
+  // 2) Mixed 60/40: creator signs in the studio UI; collaborator is invited and signs remotely.
   let sheetId = null;
   let inviteToken = null;
   let ownerCookie = "";
@@ -251,20 +249,16 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
       share: 40
     });
 
-    // Invitee-first: enable invite collection so method selects appear, then invite both parties.
+    // Mixed 60/40: creator signs in studio through the UI; collaborator is invited remotely.
+    await cards.nth(0).locator('input[name="typedSignatureName"]').fill("O'Brien Producer");
+    await drawSignature(page, cards.nth(0).locator("canvas.sig"));
+
     await page.locator('[data-step-btn="3"]').click();
     await page.waitForTimeout(200);
     await page.locator("#collectByInvite").check();
     await page.waitForTimeout(200);
-    await page.locator('[data-step-btn="2"]').click();
-    await page.waitForTimeout(200);
-    const producerMethod = cards.nth(0).locator(".signing-method-select");
-    await producerMethod.waitFor({ state: "visible" });
-    await producerMethod.selectOption("invite");
+    assert.equal(await cards.nth(0).locator(".signing-method-select").inputValue(), "in_studio");
     assert.equal(await cards.nth(1).locator(".signing-method-select").inputValue(), "invite");
-
-    await page.locator('[data-step-btn="3"]').click();
-    await page.waitForTimeout(200);
     const agree = page.locator("#allAgree");
     if (await agree.count()) await agree.check();
     const submit = page.locator("#submitBtn");
@@ -276,6 +270,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
 
     const bodyText = await page.locator("body").innerText();
     assert.match(bodyText, /Split Sheet created|Signature invites sent/i);
+    assert.match(bodyText, /Pending:\s*1/i, "mixed signing should leave exactly one remote invitee pending");
     const idMatch = bodyText.match(/\bID:\s*([A-Za-z0-9_-]+)/i) || (await page.content()).match(/split-sheet\/qr\/([^/"'\s]+)/);
     assert.ok(idMatch, "created sheet id should appear on the success page");
     sheetId = idMatch[1];
@@ -283,7 +278,10 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
 
     const doc = await apiSheet(app.baseUrl, sheetId, ownerCookie);
     assert.equal(doc.status, "pending-signatures");
-    assert.equal(doc.payload.contributors.every((c) => !c.signedAt), true);
+    const producer = doc.payload.contributors.find((c) => /browser-producer/i.test(c.email));
+    const collab = doc.payload.contributors.find((c) => /browser-collab/i.test(c.email));
+    assert.ok(producer?.signedAt, "creator in-studio signature must remain");
+    assert.equal(collab?.signedAt || null, null);
 
     for (let i = 0; i < 40 && !inviteToken; i += 1) {
       inviteToken = inviteTokenFromMail(mail.messages, sheetId, "browser-collab@example.test");
@@ -293,34 +291,13 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     await context.close();
   }
 
-  // Invitee signs first
+  // Collaborator signs remotely
   {
     const { context, page } = await openPage();
     await page.goto(`${app.baseUrl}/split-sheet/sign/${sheetId}/${inviteToken}`);
     assert.match(await page.locator("body").innerText(), /No account is required/i);
     await completeInviteSign(page, { legalName: "Browser Collab", role: "Writer" });
     await page.screenshot({ path: path.join(outDir, "03-passwordless-signed.png"), fullPage: true });
-    await context.close();
-
-    const doc = await apiSheet(app.baseUrl, sheetId, ownerCookie);
-    const collab = doc.payload.contributors.find((c) => /browser-collab/i.test(c.email));
-    const producer = doc.payload.contributors.find((c) => /browser-producer/i.test(c.email));
-    assert.ok(collab?.signedAt, "invitee must have signedAt after native submit");
-    assert.equal(producer?.signedAt || null, null);
-    assert.equal(doc.status, "pending-signatures");
-  }
-
-  // Producer (in-studio host) signs second via their invite link
-  {
-    let producerToken = null;
-    for (let i = 0; i < 40 && !producerToken; i += 1) {
-      producerToken = inviteTokenFromMail(mail.messages, sheetId, "browser-producer@example.test");
-      if (!producerToken) await new Promise((r) => setTimeout(r, 100));
-    }
-    assert.ok(producerToken, "producer invite missing");
-    const { context, page } = await openPage();
-    await page.goto(`${app.baseUrl}/split-sheet/sign/${sheetId}/${producerToken}`);
-    await completeInviteSign(page, { legalName: "O'Brien Producer", role: "Producer" });
     await context.close();
 
     const doc = await apiSheet(app.baseUrl, sheetId, ownerCookie);
@@ -369,7 +346,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     assert.ok(qrUrl);
   }
 
-  // Android Chrome emulation — join form must exist and POST must succeed
+  // Android Chrome emulation — join, then sign a real slot (not join-only)
   {
     const { context, page } = await openPage(playwright.devices["Pixel 7"]);
     await page.goto(`${qrUrl}?join=1`);
@@ -382,25 +359,13 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
       const select = page.locator(`#joinForm select[name="${name}"]`);
       if (await select.count()) await select.selectOption({ index: 1 });
     }
-    const agree = page.locator('#joinForm input[name="agreeToSplits"]');
-    if (await agree.count()) await agree.check();
+    const agreeJoin = page.locator('#joinForm input[name="agreeToSplits"]');
+    if (await agreeJoin.count()) await agreeJoin.check();
     await page.locator('#joinForm button[type="submit"]').click();
     await page.waitForTimeout(1200);
     assert.doesNotMatch(await page.locator("body").innerText(), /Request blocked|could not be verified/i);
-    await page.screenshot({ path: path.join(outDir, "04-mobile-qr.png"), fullPage: true });
-    await context.close();
 
-    const doc = await apiSheet(app.baseUrl, qrSheetId, qrOwnerToken);
-    assert.ok(doc.payload.contributors.some((c) => /mobile-joiner/i.test(c.email)), "join must persist contributor");
-    assert.equal(doc.status, "pending-signatures");
-  }
-
-  // iPhone Safari emulation — sign a slot on the QR sheet
-  {
-    const iphone = playwright.devices["iPhone 13"];
-    const { context, page } = await openPage(iphone);
     await page.goto(`${qrUrl}?slot=0`);
-    assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
     await page.fill('input[name="legalName"]', "QR One");
     await page.fill('input[name="role"]', "Producer");
     await page.fill('input[name="email"]', "qr-one@example.test");
@@ -415,12 +380,42 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     await page.locator('button[type="submit"]').first().click();
     await page.waitForTimeout(1500);
     assert.doesNotMatch(await page.locator("body").innerText(), /Request blocked|could not be verified/i);
+    await page.screenshot({ path: path.join(outDir, "04-mobile-qr.png"), fullPage: true });
+    await context.close();
+
+    const doc = await apiSheet(app.baseUrl, qrSheetId, qrOwnerToken);
+    assert.ok(doc.payload.contributors.some((c) => /mobile-joiner/i.test(c.email)), "join must persist contributor");
+    const one = doc.payload.contributors.find((c) => /qr-one@example\.test/i.test(c.email));
+    assert.ok(one?.signedAt, "Android QR sign must persist signedAt");
+    assert.equal(doc.status, "pending-signatures");
+  }
+
+  // iPhone Safari emulation — sign another open slot
+  {
+    const iphone = playwright.devices["iPhone 13"];
+    const { context, page } = await openPage(iphone);
+    await page.goto(`${qrUrl}?slot=1`);
+    assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
+    await page.fill('input[name="legalName"]', "QR Two");
+    await page.fill('input[name="role"]', "Writer");
+    await page.fill('input[name="email"]', "qr-two@example.test");
+    for (const name of ["proMode", "ipiMode", "publisherMode"]) {
+      const select = page.locator(`select[name="${name}"]`);
+      if (await select.count()) await select.selectOption({ index: 1 });
+    }
+    const agree = page.locator('input[name="agreeToSplits"]');
+    if (await agree.count()) await agree.check();
+    await page.fill('input[name="typedSignatureName"]', "QR Two");
+    await drawSignature(page);
+    await page.locator('button[type="submit"]').first().click();
+    await page.waitForTimeout(1500);
+    assert.doesNotMatch(await page.locator("body").innerText(), /Request blocked|could not be verified/i);
     await page.screenshot({ path: path.join(outDir, "05-iphone-qr-sign.png"), fullPage: true });
     await context.close();
 
     const doc = await apiSheet(app.baseUrl, qrSheetId, qrOwnerToken);
-    const one = doc.payload.contributors.find((c) => /qr-one@example\.test/i.test(c.email));
-    assert.ok(one?.signedAt, "iPhone QR sign must persist signedAt");
+    const two = doc.payload.contributors.find((c) => /qr-two@example\.test/i.test(c.email));
+    assert.ok(two?.signedAt, "iPhone QR sign must persist signedAt");
   }
 
   // Freeze: join after first signature must fail
@@ -438,7 +433,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     }
     const text = await page.locator("body").innerText();
     assert.doesNotMatch(text, /Request blocked|could not be verified/i);
-    assert.match(text, /already signed|cannot join|revision|frozen|locked/i);
+    assert.match(text, /already signed|cannot join|revision|frozen|locked|People already started/i);
     await context.close();
   }
 

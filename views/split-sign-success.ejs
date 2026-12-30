@@ -17,6 +17,9 @@
       <p><b>Song:</b> <%= doc.payload.songTitle %></p>
       <p><b>Contributor:</b> <%= signer.legalName || signer.email %><%= signer.role ? ` (${signer.role})` : '' %></p>
       <p><b>Status:</b> <%= everyoneSigned ? 'Completed' : 'Pending remaining signer(s)' %></p>
+      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
+      <% } %>
       <p><%= message %></p>
       <% if (everyoneSigned) { %>
         <% if (emailResult && emailResult.ok) { %>

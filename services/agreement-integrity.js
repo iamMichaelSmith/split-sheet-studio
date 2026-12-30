@@ -2,6 +2,9 @@ const crypto = require("crypto");
 
 const MUTABLE_STATUSES = new Set(["pending-signatures", "draft", "submitted"]);
 
+/** Stamped on documents created or signed by this release. Absence means pre-release/legacy. */
+const AGREEMENT_BINDING_VERSION = 2;
+
 function normalizeShare(value) {
   const amount = Number(value || 0);
   return Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
@@ -87,7 +90,62 @@ function assertQrJoinAllowed(payload = {}) {
   return true;
 }
 
+/**
+ * Documents stamped with AGREEMENT_BINDING_VERSION use fail-closed checksum binding.
+ * Anything without that stamp (in-flight pre-release data) is treated as legacy.
+ * Client-supplied legacySignatureBinding flags are ignored.
+ */
+function isLegacyAgreementBinding(payload = {}) {
+  const version = Number(payload?.agreementBindingVersion || 0);
+  return !Number.isFinite(version) || version < AGREEMENT_BINDING_VERSION;
+}
+
+function stripClientLegacyBindingMarkers(payload = {}) {
+  if (!payload || typeof payload !== "object") return payload;
+  delete payload.legacySignatureBinding;
+  for (const contributor of payload.contributors || []) {
+    if (contributor && typeof contributor === "object") {
+      delete contributor.legacySignatureBinding;
+    }
+  }
+  return payload;
+}
+
+function migrateLegacySignaturesOntoCurrentTerms(payload = {}, checksum) {
+  for (const row of payload.contributors || []) {
+    if (!row?.signedAt) continue;
+    if (String(row.signedAgreementChecksum || "").trim()) continue;
+    // Pre-release signatures had no binding stamp. Adopt them onto the current
+    // ownership checksum when this release first binds a new signature or completes.
+    row.signedAgreementChecksum = checksum;
+    row.signedIdentityRecord = row.signedIdentityRecord || {
+      capturedAt: row.signedAt,
+      legalName: String(row.legalName || "").trim(),
+      email: String(row.email || "").trim().toLowerCase(),
+      role: String(row.role || "").trim(),
+      identityMethod: String(row.identityMethod || "legacy-migrated").trim(),
+      agreementTermsChecksum: checksum,
+      agreementVersion: row.agreementVersion || "remote-split-v1",
+      rightsScope: String(payload.rightsScope || "composition"),
+      songTitle: String(payload.songTitle || "").trim(),
+      agreementBindingVersion: AGREEMENT_BINDING_VERSION,
+      migratedFromLegacy: true
+    };
+  }
+}
+
+function stampAgreementBinding(payload = {}) {
+  stripClientLegacyBindingMarkers(payload);
+  const wasLegacy = isLegacyAgreementBinding(payload);
+  payload.agreementBindingVersion = AGREEMENT_BINDING_VERSION;
+  if (wasLegacy) {
+    migrateLegacySignaturesOntoCurrentTerms(payload, agreementTermsChecksum(payload));
+  }
+  return payload;
+}
+
 function bindSignatureToAgreement(contributor, payload, extras = {}) {
+  stampAgreementBinding(payload);
   const checksum = agreementTermsChecksum(payload);
   const identityRecord = {
     capturedAt: extras.signedAt || contributor.signedAt || new Date().toISOString(),
@@ -98,7 +156,8 @@ function bindSignatureToAgreement(contributor, payload, extras = {}) {
     agreementTermsChecksum: checksum,
     agreementVersion: extras.agreementVersion || contributor.agreementVersion || "remote-split-v1",
     rightsScope: String(payload.rightsScope || "composition"),
-    songTitle: String(payload.songTitle || "").trim()
+    songTitle: String(payload.songTitle || "").trim(),
+    agreementBindingVersion: AGREEMENT_BINDING_VERSION
   };
   return {
     ...contributor,
@@ -109,13 +168,8 @@ function bindSignatureToAgreement(contributor, payload, extras = {}) {
   };
 }
 
-/**
- * Pre-binding signatures are accepted only when the document or contributor is
- * explicitly marked as legacy. New signed rows without a checksum fail closed.
- */
 function allowsLegacySignatureBinding(contributor = {}, payload = {}) {
-  return contributor.legacySignatureBinding === true
-    || payload.legacySignatureBinding === true;
+  return isLegacyAgreementBinding(payload);
 }
 
 /**
@@ -161,6 +215,7 @@ function assertClientSawCurrentTerms(payload = {}, submittedChecksum = "") {
 }
 
 module.exports = {
+  AGREEMENT_BINDING_VERSION,
   agreementTermsChecksum,
   allowsLegacySignatureBinding,
   assertAllSignaturesMatchAgreement,
@@ -172,7 +227,10 @@ module.exports = {
   contributorShareFingerprint,
   hasSignedContributor,
   isCompletedDocument,
+  isLegacyAgreementBinding,
   ownershipTermsEqual,
   sharesAreFrozen,
-  signatureMatchesAgreement
+  signatureMatchesAgreement,
+  stampAgreementBinding,
+  stripClientLegacyBindingMarkers
 };

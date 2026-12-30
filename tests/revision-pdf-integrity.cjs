@@ -8,9 +8,64 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { startApp } = require("./helpers/isolated-app.cjs");
 const { startSmtpSink, emailToken } = require("./helpers/smtp-sink.cjs");
+const { startTemporaryPostgres } = require("./helpers/temporary-postgres.cjs");
 
 const SIGNATURE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
 const PDF_SECRET = "release-test-pdf-link-secret-never-production";
+const USE_POSTGRES = process.env.RELEASE_TEST_POSTGRES === "1";
+
+async function startRevisionApp(overrides = {}) {
+  const database = USE_POSTGRES ? await startTemporaryPostgres() : null;
+  const app = await startApp({
+    ...(database?.environment || {}),
+    ...overrides
+  });
+  app.databaseUrl = database?.environment?.DATABASE_URL || null;
+  const originalStop = app.stop.bind(app);
+  app.stop = async () => {
+    await originalStop();
+    if (database) await database.stop();
+  };
+  return app;
+}
+
+async function seedLegacyUnboundSignatures(app, sheetId) {
+  // Drop binding stamps to simulate a pre-release pending sheet that already has one signature.
+  if (USE_POSTGRES) {
+    assert.ok(app.databaseUrl, "postgres test app missing DATABASE_URL");
+    const { Client } = require("pg");
+    const client = new Client({ connectionString: app.databaseUrl });
+    await client.connect();
+    try {
+      const result = await client.query("SELECT payload_json FROM submissions WHERE id = $1", [sheetId]);
+      assert.ok(result.rows[0], "legacy seed row missing");
+      const payload = JSON.parse(result.rows[0].payload_json);
+      delete payload.agreementBindingVersion;
+      for (const contributor of payload.contributors || []) {
+        delete contributor.signedAgreementChecksum;
+        delete contributor.signedIdentityRecord;
+        delete contributor.legacySignatureBinding;
+      }
+      await client.query("UPDATE submissions SET payload_json = $1 WHERE id = $2", [JSON.stringify(payload), sheetId]);
+    } finally {
+      await client.end();
+    }
+    return;
+  }
+  const dbPath = path.join(app.directory, "app.db");
+  const Database = require("better-sqlite3");
+  const db = new Database(dbPath);
+  const row = db.prepare("SELECT payload_json FROM submissions WHERE id = ?").get(sheetId);
+  const payload = JSON.parse(row.payload_json);
+  delete payload.agreementBindingVersion;
+  for (const contributor of payload.contributors || []) {
+    delete contributor.signedAgreementChecksum;
+    delete contributor.signedIdentityRecord;
+    delete contributor.legacySignatureBinding;
+  }
+  db.prepare("UPDATE submissions SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), sheetId);
+  db.close();
+}
 
 function mintV1Token(docId, { ttlMs = 3600_000 } = {}) {
   const expiresAt = new Date(Date.now() + ttlMs).toISOString();
@@ -118,7 +173,7 @@ async function signInvite(baseUrl, sheet, email, legalName, { mailMessages = nul
 
 test("injected revision failure rolls back and keeps the original usable", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "rev-fail@example.test",
     OWNER_PASSWORD: "Revision-Fail-Password-123!",
@@ -192,7 +247,7 @@ function inviteTokenFromMail(messages, sheetId, email) {
 
 test("concurrent revisions of the same source: one wins, one conflicts", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "rev-race@example.test",
     OWNER_PASSWORD: "Revision-Race-Password-123!",
@@ -243,7 +298,7 @@ test("concurrent revisions of the same source: one wins, one conflicts", async (
 
 test("signature landing mid-revision leaves one coherent authoritative document", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "rev-mid@example.test",
     OWNER_PASSWORD: "Revision-Mid-Password-123!",
@@ -308,7 +363,7 @@ test("signature landing mid-revision leaves one coherent authoritative document"
 
 test("completed revision archives the previous completed agreement", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "rev-done@example.test",
     OWNER_PASSWORD: "Revision-Done-Password-123!",
@@ -376,7 +431,7 @@ test("completed revision archives the previous completed agreement", async () =>
     })).json();
     assert.equal(mid.splitSheet.status, "completed", "pending revision must leave completed source authoritative");
     assert.match(String(mid.splitSheet.payload.revisionAuthorityNote || ""), /authoritative/i);
-    assert.ok(mid.splitSheet.payload.pdfAccessRevokedAt);
+    assert.equal(mid.splitSheet.payload.pdfAccessRevokedAt || null, null, "completed source PDF links stay valid while revision is pending");
 
     let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${replacement.id}`, {
       headers: { authorization: `Bearer ${token}` }
@@ -405,7 +460,7 @@ test("completed revision archives the previous completed agreement", async () =>
 
 test("missing final PDF regenerates from stored signed data", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "pdf-regen@example.test",
     OWNER_PASSWORD: "Pdf-Regen-Password-123!",
@@ -469,9 +524,9 @@ test("missing final PDF regenerates from stored signed data", async () => {
   }
 });
 
-test("v1 PDF tokens fail after revocation; expired token offers recovery form", async () => {
+test("completed-source PDF links stay valid during pending revision; revoke after completion; expired offers recovery", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "pdf-v1@example.test",
     OWNER_PASSWORD: "Pdf-V1-Password-123!",
@@ -514,13 +569,13 @@ test("v1 PDF tokens fail after revocation; expired token offers recovery form", 
     const createdText = await created.text();
     assert.equal(created.status, 201, createdText.slice(0, 300));
     const sheet = JSON.parse(createdText).splitSheet;
-    const v1 = mintV1Token(sheet.id);
-    const before = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v1)}`);
-    // Fresh completed docs are pdfLinkVersion 2, so v1 minted tokens are rejected even before revoke
-    // unless we force a pre-v2 document. Force via revision revoke path on an epoch bump.
-    assert.ok([403, 200].includes(before.status));
+    const detail = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    const epoch = String(detail.splitSheet.payload?.pdfLinkEpoch || "1");
+    const v2 = mintV2Token(sheet.id, epoch);
+    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v2)}`)).status, 200);
 
-    // Create a revision to bump epoch / revoke prior links, then assert v1 is rejected.
     const revised = await fetch(`${app.baseUrl}/api/split-sheets`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
@@ -536,15 +591,34 @@ test("v1 PDF tokens fail after revocation; expired token offers recovery form", 
         ]
       })
     });
-    assert.equal(revised.status, 201, await revised.text());
-    const afterRevoke = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v1)}`);
-    assert.equal(afterRevoke.status, 403);
-    const html = await afterRevoke.text();
-    assert.match(html, /fresh link|restricted|expired|revoked/i);
-    assert.match(html, /refresh-link/);
-    assert.equal(afterRevoke.headers.get("referrer-policy"), "strict-origin");
+    const revisedText = await revised.text();
+    assert.equal(revised.status, 201, revisedText.slice(0, 300));
+    const replacement = JSON.parse(revisedText).splitSheet;
+    assert.equal(
+      (await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v2)}`)).status,
+      200,
+      "completed source PDF links stay valid while revision is pending"
+    );
 
-    const expired = mintExpiredV2Token(sheet.id, "2");
+    let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${replacement.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, current, "one-v1@example.test", "One", { mailMessages: mail.messages });
+    current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${replacement.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, current, "two-v1@example.test", "Two", { mailMessages: mail.messages });
+
+    const previous = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(previous.splitSheet.status, "archived");
+    const afterArchive = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v2)}`);
+    assert.equal(afterArchive.status, 403);
+    assert.match(await afterArchive.text(), /fresh link|restricted|expired|revoked/i);
+    assert.equal(afterArchive.headers.get("referrer-policy"), "strict-origin");
+
+    const expired = mintExpiredV2Token(sheet.id, String(Number(epoch) + 1));
     const expiredRes = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(expired)}`);
     assert.equal(expiredRes.status, 403);
     assert.match(await expiredRes.text(), /fresh link|Email me a fresh link|restricted/i);
@@ -554,9 +628,300 @@ test("v1 PDF tokens fail after revocation; expired token offers recovery form", 
   }
 });
 
+test("pre-release pending sheet with unbound signature can still complete", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "legacy-owner@example.test",
+    OWNER_PASSWORD: "Legacy-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, "legacy-owner@example.test", "Legacy-Owner-Password-123!");
+    const created = await createInviteSheet(app.baseUrl, token, {
+      songTitle: "Legacy Pending Song",
+      contributors: [
+        {
+          legalName: "Legacy One",
+          role: "Producer",
+          email: "legacy-one@example.test",
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "Legacy One",
+          signatureData: SIGNATURE_PNG
+        },
+        { legalName: "Legacy Two", role: "Writer", email: "legacy-two@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    });
+    await seedLegacyUnboundSignatures(app, created.id);
+
+    let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${created.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(current.payload.agreementBindingVersion || null, null);
+    assert.ok(current.payload.contributors[0].signedAt);
+    assert.equal(current.payload.contributors[0].signedAgreementChecksum || null, null);
+
+    await signInvite(app.baseUrl, current, "legacy-two@example.test", "Legacy Two", { mailMessages: mail.messages });
+    const completed = await (await fetch(`${app.baseUrl}/api/split-sheets/${created.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(completed.splitSheet.status, "completed");
+    assert.ok(completed.splitSheet.payload.contributors.every((c) => c.signedAt));
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("owner can abandon an in-progress revision of a completed agreement", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "abandon-owner@example.test",
+    OWNER_PASSWORD: "Abandon-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, "abandon-owner@example.test", "Abandon-Owner-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Abandon Song",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        contributors: [
+          {
+            legalName: "A",
+            role: "Producer",
+            email: "a-abandon@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "A",
+            signatureData: SIGNATURE_PNG
+          },
+          {
+            legalName: "B",
+            role: "Writer",
+            email: "b-abandon@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "B",
+            signatureData: SIGNATURE_PNG
+          }
+        ]
+      })
+    });
+    const source = JSON.parse(await created.text()).splitSheet;
+    const revised = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Abandon Song",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-abandon@example.test", writerShare: 60, publisherShare: 60 },
+          { legalName: "B", role: "Writer", email: "b-abandon@example.test", writerShare: 40, publisherShare: 40 }
+        ]
+      })
+    });
+    const replacement = JSON.parse(await revised.text()).splitSheet;
+    const webLogin = await fetch(`${app.baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "abandon-owner@example.test",
+        password: "Abandon-Owner-Password-123!",
+        next: "/account"
+      }).toString()
+    });
+    const cookie = (webLogin.headers.getSetCookie?.() || [])
+      .map((row) => row.split(";")[0])
+      .join("; ")
+      || String(webLogin.headers.get("set-cookie") || "").split(",").map((p) => p.split(";")[0].trim()).filter(Boolean).join("; ");
+    const abandon = await fetch(`${app.baseUrl}/account/split-sheets/${source.id}/abandon-revision`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, origin: app.baseUrl }
+    });
+    assert.ok([302, 303].includes(abandon.status), `abandon status ${abandon.status}`);
+    const after = await (await fetch(`${app.baseUrl}/api/split-sheets/${source.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(after.splitSheet.status, "completed");
+    assert.equal(after.splitSheet.payload.activeRevisionId || null, null);
+    const abandoned = await (await fetch(`${app.baseUrl}/api/split-sheets/${replacement.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(abandoned.splitSheet.status, "archived");
+    assert.ok(abandoned.splitSheet.payload.revisionAbandonedAt);
+
+    // A new revision can start after abandon.
+    const again = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Abandon Song",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-abandon@example.test", writerShare: 55, publisherShare: 55 },
+          { legalName: "B", role: "Writer", email: "b-abandon@example.test", writerShare: 45, publisherShare: 45 }
+        ]
+      })
+    });
+    assert.equal(again.status, 201, await again.text());
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("contributor account claim surfaces the signed sheet in the vault", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "claim-owner@example.test",
+    OWNER_PASSWORD: "Claim-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    ALLOW_PUBLIC_REGISTRATION: "true"
+  });
+  try {
+    const token = await login(app.baseUrl, "claim-owner@example.test", "Claim-Owner-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Claim Song",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          {
+            legalName: "Host",
+            role: "Producer",
+            email: "claim-owner@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "Host",
+            signatureData: SIGNATURE_PNG
+          },
+          { legalName: "Guest", role: "Writer", email: "claim-guest@example.test", writerShare: 50, publisherShare: 50 }
+        ]
+      })
+    });
+    const createdText = await created.text();
+    assert.equal(created.status, 201, createdText.slice(0, 400));
+    const createdSheet = JSON.parse(createdText).splitSheet;
+    assert.ok(createdSheet?.id);
+    const sheet = (await (await fetch(`${app.baseUrl}/api/split-sheets/${createdSheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.ok(sheet?.payload?.contributors);
+    await signInvite(app.baseUrl, sheet, "claim-guest@example.test", "Guest", { mailMessages: mail.messages });
+    const signup = await fetch(`${app.baseUrl}/signup`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "claim-guest@example.test",
+        password: "Claim-Guest-Password-123!",
+        displayName: "Claim Guest",
+        next: "/account/claim-sheets?claim=1&tab=vault"
+      }).toString()
+    });
+    const cookie = (signup.headers.getSetCookie?.() || [])
+      .map((row) => row.split(";")[0])
+      .join("; ")
+      || String(signup.headers.get("set-cookie") || "").split(",").map((p) => p.split(";")[0].trim()).filter(Boolean).join("; ");
+    await fetch(`${app.baseUrl}/account/claim-sheets?claim=1&tab=vault`, { headers: { cookie }, redirect: "manual" });
+    const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    const vaultHtml = await vault.text();
+    assert.equal(vault.status, 200);
+    assert.match(vaultHtml, /Claim Song/i);
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("PDF regenerate keeps a recorded auditChecksum", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "checksum-owner@example.test",
+    OWNER_PASSWORD: "Checksum-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET
+  });
+  try {
+    const token = await login(app.baseUrl, "checksum-owner@example.test", "Checksum-Owner-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Checksum Song",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        contributors: [
+          {
+            legalName: "One",
+            role: "Producer",
+            email: "one-check@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "One",
+            signatureData: SIGNATURE_PNG
+          },
+          {
+            legalName: "Two",
+            role: "Writer",
+            email: "two-check@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "Two",
+            signatureData: SIGNATURE_PNG
+          }
+        ]
+      })
+    });
+    const sheet = JSON.parse(await created.text()).splitSheet;
+    const before = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    const recorded = before.splitSheet.payload.auditChecksum;
+    assert.ok(recorded);
+    const pdfPath = path.join(app.directory, "pdfs", `split-sheet-${sheet.id}-final.pdf`);
+    fs.unlinkSync(pdfPath);
+    const epoch = String(before.splitSheet.payload.pdfLinkEpoch || "1");
+    const downloadToken = mintV2Token(sheet.id, epoch);
+    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(downloadToken)}`)).status, 200);
+    const after = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(after.splitSheet.payload.auditChecksum, recorded);
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
 test("verification: QP scrape artifact vs MIME-decoded query link; dual browser sessions", async () => {
   const mail = await startSmtpSink();
-  const app = await startApp({
+  const app = await startRevisionApp({
     ...mail.environment,
     OWNER_EMAIL: "verify-owner@example.test",
     OWNER_PASSWORD: "Verify-Owner-Password-123!",
