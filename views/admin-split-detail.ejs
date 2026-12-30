@@ -67,6 +67,14 @@
       </div>
     <% } %>
 
+    <%- include('partials/contribution-timeline', {
+      entries: (typeof contributionTimeline !== 'undefined' && contributionTimeline)
+        ? contributionTimeline
+        : ((typeof doc !== 'undefined' && doc.payload && doc.payload.contributionTimeline) || []),
+      title: 'Contribution timeline',
+      disclaimer: typeof contributionTimelineDisclaimer !== 'undefined' ? contributionTimelineDisclaimer : null
+    }) %>
+
     <div class="card">
       <h3>Signer progress</h3>
       <% timeline.forEach(function(row){ const pillClass = row.status === 'Signed' ? 'status-signed' : (row.status === 'Expired' ? 'status-expired' : (row.status === 'Viewed' ? 'status-viewed' : (row.status === 'Invited' ? 'status-invited' : 'status-pending'))); %>

@@ -2,8 +2,6 @@ name: windows-plugin
 
 on:
   push:
-    branches:
-      - main
     paths:
       - "vst/**"
       - "package.json"

@@ -9,6 +9,7 @@ This repository is documented for both builders and reviewers.
 ## Product and architecture
 - `docs/architecture.md` -> system design and runtime surface map
 - `docs/api.md` -> JSON API foundation for browser and plugin clients
+- `docs/contribution-timeline.md` -> DAW contribution notes exported into agreement review
 - `docs/repo-tour.md` -> repository tour for technical reviewers
 
 ## Deployment and operations

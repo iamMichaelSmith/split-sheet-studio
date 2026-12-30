@@ -57,3 +57,5 @@ h1{font-size:clamp(2.35rem,5vw,4.1rem);line-height:.98;margin:32px 0 16px;letter
 .auth-card .auth-links a:hover{text-decoration:underline}
 .auth-card .auth-links a:first-child:nth-last-child(4){flex-basis:100%}
 @media(max-width:700px){.wrap.auth-wrap{padding:16px 14px 40px}.auth-card.card{padding:24px 20px}.auth-card h1{font-size:28px}.auth-card .auth-links a{min-height:44px}}
+
+.contribution-timeline-card h2{margin:8px 0 6px;font-size:28px}.contribution-timeline-list{display:grid;gap:10px;margin-top:14px}.contribution-timeline-row{display:grid;grid-template-columns:88px minmax(0,1fr);gap:14px;align-items:start;padding:12px 14px;border:1px solid rgba(245,194,75,.22);border-radius:10px;background:rgba(245,194,75,.05)}.contribution-timeline-time{font-weight:700;color:var(--gold);letter-spacing:.04em}.contribution-timeline-editor-row{margin:12px 0;padding:12px;border:1px solid rgba(245,194,75,.2);border-radius:10px;background:rgba(9,8,7,.35)}.contribution-timeline-editor-row .inline-actions{margin-top:8px}@media(max-width:700px){.contribution-timeline-row{grid-template-columns:1fr}.contribution-timeline-time{margin-bottom:2px}}

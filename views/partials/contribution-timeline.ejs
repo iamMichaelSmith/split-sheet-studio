@@ -1,0 +1,25 @@
+<%
+  const timelineEntries = typeof entries !== 'undefined' && Array.isArray(entries) ? entries : [];
+  const timelineTitle = typeof title !== 'undefined' && title ? title : 'Contribution timeline';
+  const timelineDisclaimer = typeof disclaimer !== 'undefined' && disclaimer
+    ? disclaimer
+    : 'Session contribution notes are a memory aid only. They do not set ownership percentages.';
+%>
+<% if (timelineEntries.length) { %>
+  <div class="card contribution-timeline-card" data-contribution-timeline>
+    <div class="stat-label">Session record</div>
+    <h2><%= timelineTitle %></h2>
+    <p class="small"><%= timelineDisclaimer %></p>
+    <div class="contribution-timeline-list" role="list">
+      <% timelineEntries.forEach(function(entry){ %>
+        <div class="contribution-timeline-row" role="listitem">
+          <div class="contribution-timeline-time"><%= entry.sessionTime %></div>
+          <div>
+            <strong><%= entry.contributor %></strong>
+            <div class="small"><%= entry.description %></div>
+          </div>
+        </div>
+      <% }) %>
+    </div>
+  </div>
+<% } %>

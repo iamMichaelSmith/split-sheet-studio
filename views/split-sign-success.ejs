@@ -38,6 +38,13 @@
         <p><a href="/account?tab=vault">Open your Split Sheet Vault</a></p>
       <% } %>
     </div>
+    <%- include('partials/contribution-timeline', {
+      entries: (typeof contributionTimeline !== 'undefined' && contributionTimeline)
+        ? contributionTimeline
+        : ((typeof doc !== 'undefined' && doc.payload && doc.payload.contributionTimeline) || []),
+      title: 'Contribution timeline',
+      disclaimer: typeof contributionTimelineDisclaimer !== 'undefined' ? contributionTimelineDisclaimer : null
+    }) %>
     <p><a href="/">Back to home</a></p>
   </div>
 </body>

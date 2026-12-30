@@ -69,10 +69,36 @@ target_compile_features(SplitSheetScreenshotRenderer PRIVATE cxx_std_17)
 target_compile_definitions(SplitSheetScreenshotRenderer PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_STANDALONE_APPLICATION=1)
 set_target_properties(SplitSheetScreenshotRenderer PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
+add_executable(ContributionTimelineStoreTest
+  tests/ContributionTimelineStoreTest.cpp
+  src/ContributionTimeline.cpp
+  src/ContributionTimeline.h
+)
+target_include_directories(ContributionTimelineStoreTest PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  "${juce_SOURCE_DIR}/modules"
+)
+target_compile_features(ContributionTimelineStoreTest PRIVATE cxx_std_17)
+target_compile_definitions(ContributionTimelineStoreTest PRIVATE
+  JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1
+  JUCE_STANDALONE_APPLICATION=1
+  JUCE_USE_CURL=0
+  JUCE_WEB_BROWSER=0
+)
+target_link_libraries(ContributionTimelineStoreTest PRIVATE
+  juce::juce_core
+  juce::juce_data_structures
+)
+set_target_properties(ContributionTimelineStoreTest PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
 target_sources(SplitSheetStudio
   PRIVATE
     src/ApiClient.cpp
     src/ApiClient.h
+    src/ContributionTimeline.cpp
+    src/ContributionTimeline.h
+    src/ContributionTimelinePanel.cpp
+    src/ContributionTimelinePanel.h
     src/PluginEditor.cpp
     src/PluginEditor.h
     src/PluginProcessor.cpp

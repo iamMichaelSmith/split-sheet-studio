@@ -1,0 +1,32 @@
+<% if (typeof contributionTimelineEnabled !== 'undefined' && contributionTimelineEnabled) { %>
+  <% const timelinePrefill = (typeof prefill !== 'undefined' && prefill && Array.isArray(prefill.contributionTimeline)) ? prefill.contributionTimeline : []; %>
+  <div class="card contribution-timeline-editor" id="contributionTimelineEditor" data-contribution-timeline-editor data-prefill='<%= JSON.stringify(timelinePrefill).replace(/</g, "\\u003c").replace(/'/g, "&#39;") %>'>
+    <div class="stat-label">Optional DAW export</div>
+    <h3>Contribution timeline</h3>
+    <p class="small">Mark who contributed what during the session. These notes export into the agreement review for every party. They never set ownership percentages.</p>
+    <div id="contributionTimelineRows"></div>
+    <div class="row">
+      <button type="button" id="addContributionTimelineRow" class="secondary-button">Add contribution note</button>
+    </div>
+    <template id="contributionTimelineRowTemplate">
+      <div class="contribution-timeline-editor-row">
+        <div class="row">
+          <div>
+            <label>Session time</label>
+            <input name="contributionSessionTime" placeholder="00:45" maxlength="40" autocomplete="off">
+          </div>
+          <div>
+            <label>Contributor</label>
+            <input name="contributionContributor" placeholder="Producer / Artist" maxlength="120" autocomplete="off">
+          </div>
+        </div>
+        <label>Contribution</label>
+        <textarea name="contributionDescription" rows="2" maxlength="240" placeholder="Chorus melody"></textarea>
+        <div class="inline-actions">
+          <button type="button" class="secondary-button contribution-timeline-remove">Remove note</button>
+        </div>
+      </div>
+    </template>
+  </div>
+  <script nonce="<%= cspNonce %>" src="/js/contribution-timeline.js"></script>
+<% } %>
