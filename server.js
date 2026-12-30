@@ -92,7 +92,9 @@ const {
   stampAgreementBinding,
   stripClientLegacyBindingMarkers,
   AGREEMENT_BINDING_VERSION,
-  isLegacyAgreementBinding
+  isLegacyAgreementBinding,
+  legacySignatureEvidenceLabel,
+  isServerLegacyMigratedSignature
 } = require("./services/agreement-integrity");
 const { validateSignatureImage } = require("./services/signature-image");
 const {
@@ -497,10 +499,16 @@ function parsePdfAccessToken(rawToken) {
   return { legacy: true, token: value };
 }
 const PDF_LEGACY_GRACE_DAYS = Number(process.env.PDF_LEGACY_LINK_GRACE_DAYS || 90);
-// Grace window starts at this rollout instant so every existing customer gets the full period.
-const PDF_LEGACY_ROLLOUT_AT = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "2026-12-30T00:00:00.000Z").trim();
+// Grace starts at the persisted deploy/rollout instant (see resolvePdfLegacyRolloutAt).
+// Optional env PDF_LEGACY_LINK_ROLLOUT_AT overrides and is stored on first boot if missing.
+let pdfLegacyRolloutAtIso = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "").trim() || null;
+const PDF_LEGACY_ROLLOUT_OP_ID = "pdf_legacy_link_rollout_at";
 const REVISION_PENDING_TTL_DAYS = Math.max(1, Number(process.env.REVISION_PENDING_TTL_DAYS || 30));
 const finalPdfRegenInFlight = new Map();
+function pdfLegacyRolloutMs() {
+  const parsed = Date.parse(pdfLegacyRolloutAtIso || "");
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
 function documentAllowsLegacyPdfToken(doc) {
   // Permanent v0 tokens only for pre-v2 documents still inside the grace window.
   const version = Number(doc?.payload?.pdfLinkVersion || 0);
@@ -516,8 +524,7 @@ function scheduleLegacyPdfExpiration(doc) {
   if (Number(doc.payload.pdfLinkVersion || 0) >= 2) return doc;
   if (!doc.payload.pdfLegacyLinksExpireAt) {
     const days = Number.isFinite(PDF_LEGACY_GRACE_DAYS) && PDF_LEGACY_GRACE_DAYS > 0 ? PDF_LEGACY_GRACE_DAYS : 90;
-    const rolloutMs = Date.parse(PDF_LEGACY_ROLLOUT_AT);
-    const baseMs = Number.isFinite(rolloutMs) ? rolloutMs : Date.now();
+    const baseMs = pdfLegacyRolloutMs();
     doc.payload.pdfLegacyLinksExpireAt = new Date(baseMs + (days * 24 * 60 * 60 * 1000)).toISOString();
     doc.payload.pdfLegacyLinkPolicy = `Permanent pre-v2 download tokens remain valid until ${doc.payload.pdfLegacyLinksExpireAt}. After that date, request a fresh link or download from the vault. Completing a revision archives the previous record and revokes its emailed links.`;
   }
@@ -551,12 +558,21 @@ function pdfAccessTokenValid(doc, rawToken, { purpose = "final" } = {}) {
 }
 function ensurePdfAccessToken(doc) {
   doc.payload = doc.payload || {};
-  if (!doc.payload.pdfLinkVersion) doc.payload.pdfLinkVersion = 2;
+  // Do not silently upgrade unversioned legacy docs (permanent token era) to v2.
+  // Absence of pdfLinkVersion with an existing pdfAccessToken means pre-v2 / legacy.
+  const hasLegacyPermanentToken = Boolean(doc.payload.pdfAccessToken)
+    && (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "" || Number(doc.payload.pdfLinkVersion) === 0);
+  if (!hasLegacyPermanentToken && (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "")) {
+    doc.payload.pdfLinkVersion = 2;
+  }
   if (!doc.payload.pdfLinkEpoch) doc.payload.pdfLinkEpoch = "1";
   scheduleLegacyPdfExpiration(doc);
   // Stable secret material remains for account-authorized downloads and legacy pre-release docs.
   if (!doc.payload.pdfAccessToken) {
     doc.payload.pdfAccessToken = fallbackPdfAccessToken(doc);
+    if (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "") {
+      doc.payload.pdfLinkVersion = 2;
+    }
   }
   return doc.payload.pdfAccessToken;
 }
@@ -1583,6 +1599,19 @@ function drawContributorDetailSection(pdf, contributor, index, rightsScope = "co
   drawDetailRow(pdf, "Signed At", formatIsoLabel(contributor.signedAt), left + 330, signatureTop + 132, 180);
   drawDetailRow(pdf, "Email Confirmation", contributor.email, left + 330, signatureTop + 172, 180);
   drawDetailRow(pdf, "Agreement Confirmed", formatIsoLabel(contributor.agreementAcceptedAt), left + 16, signatureTop + 194, 250);
+  const legacyEvidence = legacySignatureEvidenceLabel(contributor);
+  if (legacyEvidence) {
+    pdf.fillColor("#7a3b00").fontSize(7.5).text(legacyEvidence, left + 16, signatureTop + 230, {
+      width: width - 32
+    });
+  } else if (contributor.signedAt && String(contributor.signedAgreementChecksum || "").trim()) {
+    pdf.fillColor("#3d5a3d").fontSize(7.5).text(
+      "Signature bound to ownership terms captured at signing time.",
+      left + 16,
+      signatureTop + 230,
+      { width: width - 32 }
+    );
+  }
 
   pdf.restore();
   pdf.y = top + 486;
@@ -1776,13 +1805,20 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
   drawAgreementLanguage(pdf, payload);
 
   drawSectionHeading(pdf, "Execution Audit");
+  const legacyCount = (payload.contributors || []).filter((row) => isServerLegacyMigratedSignature(row)).length;
   drawKeyValueGrid(pdf, [
     { label: "All parties confirmed", value: payload.allPartiesAgree ? "Yes" : "No" },
     { label: "Completed at", value: formatIsoLabel(payload.completedAt) },
     { label: "Audit events", value: String((payload.auditTrail || []).length) },
     { label: "Record checksum", value: auditChecksum },
     { label: "Verification ID", value: verificationId },
-    { label: "Verification URL", value: verificationUrl }
+    { label: "Verification URL", value: verificationUrl },
+    ...(legacyCount
+      ? [{
+        label: "Legacy signatures",
+        value: `${legacyCount} retained from pre-binding records — historical terms at signing were not captured and are not independently verified`
+      }]
+      : [])
   ]);
   if (options.verificationQrPng) {
     ensurePdfSpace(pdf, 88);
@@ -1931,9 +1967,41 @@ async function regenerateMissingFinalPdf(docJson) {
   }
 }
 
+async function resolvePdfLegacyRolloutAt() {
+  // Additive: persists one launch_operations row. Env override wins when set; otherwise DB, else first boot.
+  const envOverride = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "").trim();
+  const envIso = envOverride && Number.isFinite(Date.parse(envOverride))
+    ? new Date(envOverride).toISOString()
+    : null;
+  await launchStore.withLock("pdf-legacy-rollout", async () => {
+    const existing = await launchStore.get(PDF_LEGACY_ROLLOUT_OP_ID);
+    const existingIso = existing && (existing.iso || existing.at || existing);
+    const existingValid = existingIso && typeof existingIso === "string" && Number.isFinite(Date.parse(existingIso));
+    if (envIso) {
+      pdfLegacyRolloutAtIso = envIso;
+      if (!existingValid) {
+        await launchStore.set(PDF_LEGACY_ROLLOUT_OP_ID, { iso: envIso, source: "env" });
+      }
+      return;
+    }
+    if (existingValid) {
+      pdfLegacyRolloutAtIso = existingIso;
+      return;
+    }
+    const iso = nowIso();
+    await launchStore.set(PDF_LEGACY_ROLLOUT_OP_ID, { iso, source: "first-boot" });
+    pdfLegacyRolloutAtIso = iso;
+  });
+  if (!pdfLegacyRolloutAtIso) {
+    pdfLegacyRolloutAtIso = envIso || nowIso();
+  }
+  console.log(`PDF legacy link grace anchors to rollout ${pdfLegacyRolloutAtIso}`);
+}
+
 async function initializeRuntime() {
   await redisReady;
   await databaseService.ping();
+  await resolvePdfLegacyRolloutAt();
   if (pdfStorageMode === "s3") {
     console.log(`S3 PDF storage enabled (${s3Bucket}/${s3Prefix || "."})`);
   }
@@ -1950,7 +2018,8 @@ async function initializeRuntime() {
 }
 
 async function sendEmail({ subject, html, text, to, attachments = [], headers = {} }) {
-  const recipientList = Array.isArray(to) ? uniq(to.filter(Boolean)) : [];
+  const rawRecipients = Array.isArray(to) ? to : (to ? [to] : []);
+  const recipientList = uniq(rawRecipients.map((row) => String(row || "").trim()).filter(Boolean));
   if (!recipientList.length) {
     return { ok: false, skipped: true, reason: "no_recipients" };
   }
@@ -2657,51 +2726,127 @@ async function clearActiveRevisionPointer(doc, revisionId) {
   return saved || (await loadSubmission(doc.id));
 }
 
+const firedArchiveInjectPoints = new Set();
+function testInjectArchiveFailure(point) {
+  if (String(process.env.NODE_ENV || "") !== "test") return;
+  const requested = String(process.env.TEST_INJECT_ARCHIVE_FAILURE || "").trim();
+  if (!requested) return;
+  const aliases = {
+    "before-archive-first": ["before-archive-first", "before-archive-loop"],
+    "before-archive-loop": ["before-archive-first", "before-archive-loop"],
+    "mid-chain": ["mid-chain"],
+    "after-save-predecessor": ["after-save-predecessor"],
+    "after-archive-before-email": ["after-archive-before-email", "before-completion-email"],
+    "before-completion-email": ["after-archive-before-email", "before-completion-email"]
+  };
+  const accepted = aliases[point] || [point];
+  if (!accepted.includes(requested) && requested !== point) return;
+  // One-shot so a retry in the same process can converge after the injected failure.
+  if (firedArchiveInjectPoints.has(requested)) return;
+  firedArchiveInjectPoints.add(requested);
+  const injected = new Error(`Injected archive failure at ${requested}`);
+  injected.statusCode = 500;
+  injected.code = "INJECTED_ARCHIVE_FAILURE";
+  injected.injectPoint = requested;
+  throw injected;
+}
+
 async function archiveSupersededSourceIfRevisionComplete(doc) {
   if (!doc || String(doc.status || "").toLowerCase() !== "completed") return [];
-  const archived = [];
-  const seen = new Set();
-  let currentId = String(doc.payload?.revisionOfId || "").trim();
-  while (currentId && !seen.has(currentId)) {
-    seen.add(currentId);
-    const previous = await loadSubmission(currentId);
-    if (!previous || previous.type !== "split-sheet") break;
-    previous.payload = previous.payload || {};
-    const activeId = String(previous.payload.activeRevisionId || "").trim();
-    if (activeId && activeId !== doc.id) {
-      const active = await loadSubmission(activeId);
-      const activeStatus = String(active?.status || "").toLowerCase();
-      if (active && !revisionIsAbandonedOrExpired(active) && activeStatus !== "completed" && activeStatus !== "archived") {
-        break;
+  const startId = String(doc.payload?.revisionOfId || "").trim();
+  if (!startId) return [];
+  testInjectArchiveFailure("before-archive-first");
+
+  const run = async (store) => {
+    const archived = [];
+    const seen = new Set();
+    let currentId = startId;
+    let processed = 0;
+    while (currentId && !seen.has(currentId)) {
+      seen.add(currentId);
+      testInjectArchiveFailure("before-load-predecessor");
+      const previous = await store.getSubmission(currentId);
+      if (!previous || previous.type !== "split-sheet") break;
+      previous.payload = previous.payload || {};
+      const activeId = String(previous.payload.activeRevisionId || "").trim();
+      if (activeId && activeId !== doc.id) {
+        const active = await store.getSubmission(activeId);
+        const activeStatus = String(active?.status || "").toLowerCase();
+        if (active && !revisionIsAbandonedOrExpired(active) && activeStatus !== "completed" && activeStatus !== "archived") {
+          break;
+        }
       }
+      previous.payload.activeRevisionId = null;
+      if (String(previous.status || "").toLowerCase() !== "archived") {
+        testInjectArchiveFailure("before-mark-archived");
+        const previousStatus = previous.status;
+        previous.status = "archived";
+        previous.payload.archivedAt = nowIso();
+        previous.payload.archivedFromStatus = previous.payload.archivedFromStatus || previousStatus;
+        previous.payload.supersededAt = previous.payload.supersededAt || nowIso();
+        previous.payload.revisionAuthorityNote =
+          "This agreement was superseded by a completed revision. The newer completed agreement is the authoritative record. Prior emailed PDF tokens are revoked; vault owners can download a historical copy with a fresh link.";
+        testInjectArchiveFailure("before-revoke-links");
+        revokePdfAccessLinks(previous);
+        appendAuditEvent(previous, {
+          type: "archived-by-completed-revision",
+          revisionId: doc.id
+        });
+        archived.push(previous);
+      } else if (!previous.payload.pdfAccessRevokedAt) {
+        // Converge: already archived but links not yet revoked from a prior interruption.
+        revokePdfAccessLinks(previous);
+      }
+      previous.updatedAt = nowIso();
+      testInjectArchiveFailure("before-save-predecessor");
+      await store.saveSubmission(previous);
+      processed += 1;
+      const nextId = String(previous.payload?.revisionOfId || "").trim();
+      if (processed === 1 && nextId) testInjectArchiveFailure("mid-chain");
+      testInjectArchiveFailure("after-save-predecessor");
+      currentId = nextId;
     }
-    previous.payload.activeRevisionId = null;
-    if (String(previous.status || "").toLowerCase() !== "archived") {
-      const previousStatus = previous.status;
-      previous.status = "archived";
-      previous.payload.archivedAt = nowIso();
-      previous.payload.archivedFromStatus = previous.payload.archivedFromStatus || previousStatus;
-      previous.payload.supersededAt = previous.payload.supersededAt || nowIso();
-      previous.payload.revisionAuthorityNote =
-        "This agreement was superseded by a completed revision. The newer completed agreement is the authoritative record. Prior emailed PDF tokens are revoked; vault owners can download a historical copy with a fresh link.";
-      revokePdfAccessLinks(previous);
-      appendAuditEvent(previous, {
-        type: "archived-by-completed-revision",
-        revisionId: doc.id
-      });
-      archived.push(previous);
-    }
-    previous.updatedAt = nowIso();
-    await saveSubmissionRow(previous);
-    currentId = String(previous.payload?.revisionOfId || "").trim();
+    return archived;
+  };
+
+  if (typeof submissionStore.runInTransaction === "function") {
+    return submissionStore.runInTransaction((tx) => run(tx));
   }
-  return archived;
+  return run({
+    getSubmission: loadSubmission,
+    saveSubmission: saveSubmissionRow
+  });
+}
+
+/**
+ * Idempotent convergence helper: if a completed revision still has unarchived
+ * predecessors (interrupted completion), finish archival + link revocation.
+ * Safe to call on load/retry; does not resend completion email.
+ */
+async function reconcileRevisionArchival(doc) {
+  if (!doc || doc.type !== "split-sheet") return doc;
+  if (String(doc.status || "").toLowerCase() !== "completed") return doc;
+  if (!String(doc.payload?.revisionOfId || "").trim()) return doc;
+  try {
+    await archiveSupersededSourceIfRevisionComplete(doc);
+  } catch (error) {
+    if (error?.code === "INJECTED_ARCHIVE_FAILURE") throw error;
+    console.error(JSON.stringify({
+      event: "revision_archive_reconcile_failed",
+      docId: doc.id,
+      code: error.code || "exception",
+      message: error.message || String(error)
+    }));
+  }
+  return doc;
 }
 
 async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Completed", subjectPrefix = "Completed Split Sheet", auditType = "completion-email-sent" } = {}) {
   if (!doc || doc.type !== "split-sheet") {
     throw new Error("A split-sheet document is required to send the completed packet.");
   }
+  // Always converge predecessor archival/link revocation first (idempotent).
+  await reconcileRevisionArchival(doc);
   ensureRevisionToken(doc);
   const contributors = doc.payload?.contributors || [];
   const recipients = uniq([
@@ -2709,8 +2854,24 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
     ...(doc.payload?.recipientEmails || [])
   ]);
   const finalPdf = splitPdfPath(doc.id);
-  const { auditChecksum } = await generateFinalSplitPdf(doc);
-  if (!doc.payload.auditChecksum) doc.payload.auditChecksum = auditChecksum;
+  // Never rewrite an already issued final PDF just because completion is retried.
+  const alreadyIssued = Boolean(String(doc.payload.auditChecksum || "").trim()) && fs.existsSync(finalPdf);
+  if (!alreadyIssued) {
+    const { auditChecksum } = await generateFinalSplitPdf(doc);
+    if (!doc.payload.auditChecksum) doc.payload.auditChecksum = auditChecksum;
+  }
+
+  // Retries must not duplicate a successful completion email.
+  const prior = doc.payload.completionEmailDelivery;
+  if (auditType === "completion-email-sent" && prior?.ok) {
+    await saveSubmissionRow(doc);
+    await reconcileRevisionArchival(doc);
+    return { emailResult: prior, recipients, skippedDuplicate: true };
+  }
+
+  if (String(doc.payload?.revisionOfId || "").trim()) {
+    testInjectArchiveFailure("after-archive-before-email");
+  }
   const emailResult = await sendEmail({
     subject: `${subjectPrefix} - ${doc.payload.songTitle} (v${doc.payload.version})`,
     to: recipients,
@@ -2732,9 +2893,26 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   appendAuditEvent(doc, { type: auditType, deliveryStatus: emailResult.ok ? "sent" : "failed" });
   doc.updatedAt = nowIso();
   await saveSubmissionRow(doc);
-  // Archiving of prior revisions happens at completion time; keep this call idempotent.
-  await archiveSupersededSourceIfRevisionComplete(doc);
+  await reconcileRevisionArchival(doc);
   return { emailResult, recipients };
+}
+
+async function recoverInterruptedRevisionCompletion(doc, emailMeta = {}) {
+  if (!doc || doc.type !== "split-sheet") return { doc, emailResult: null };
+  if (String(doc.status || "").toLowerCase() !== "completed") {
+    return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
+  }
+  await reconcileRevisionArchival(doc);
+  let latest = await loadSubmission(doc.id) || doc;
+  let emailResult = latest.payload?.completionEmailDelivery || null;
+  if (!emailResult?.ok) {
+    ({ emailResult } = await sendCompletedSplitSheetPacket(latest, {
+      title: emailMeta.title || "Split Sheet Completed",
+      subjectPrefix: emailMeta.subjectPrefix || "Completed Split Sheet"
+    }));
+    latest = await loadSubmission(latest.id) || latest;
+  }
+  return { doc: latest, emailResult };
 }
 
 function refreshSignerToken(contributor) {
@@ -5164,12 +5342,23 @@ app.get("/api/split-sheets", requireApiAuth, authenticatedApiLimiter, async (req
   });
 });
 app.get("/api/split-sheets/:id", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
-  const doc = await loadSubmission(req.params.id);
+  let doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") {
     return apiError(res, 404, "Split sheet not found.");
   }
   if (!canAccessSplitSheet(doc, req.apiUser)) {
     return apiError(res, 403, "You do not have access to this split sheet.");
+  }
+  // Converge interrupted completion archival and missing completion email.
+  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.revisionOfId) {
+    try {
+      ({ doc } = await recoverInterruptedRevisionCompletion(doc));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return apiError(res, 500, error.message);
+      }
+      throw error;
+    }
   }
   return res.json({
     ok: true,
@@ -5645,6 +5834,21 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   if (mutation.wrongType) return res.status(400).send("Not a split sheet");
   if (mutation.invalidToken) return res.status(404).send("Invalid sign link");
   if (mutation.immutable) {
+    const staleTerms = mutation.code === "TERMS_VERSION_STALE" || mutation.code === "TERMS_VERSION_REQUIRED";
+    if (staleTerms) {
+      // Re-render the live signing form with current ownership so the signer can reload-review in place.
+      const live = await loadSubmission(req.params.id);
+      const liveSigner = (live?.payload?.contributors || []).find((c) => c.signerToken === req.params.token);
+      return res.status(409).render("split-sign", {
+        doc: live,
+        signer: liveSigner || mutation.signer || {},
+        timeline: splitSignerTimeline(live),
+        agreementTermsChecksum: agreementTermsChecksum(live?.payload || {}),
+        fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+        error: mutation.message || "These ownership terms changed since this page was opened. Reload and review the current splits before signing.",
+        success: null
+      });
+    }
     return res.status(409).render("auth-message", {
       title: "Split sheet locked",
       message: mutation.message || "This split sheet can no longer be changed.",
@@ -5696,14 +5900,28 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow) {
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed")) {
     // Archive prior agreements at completion time, before PDF/email side effects.
-    await archiveSupersededSourceIfRevisionComplete(mutation.doc);
-    ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
-      title: "All Signatures Completed",
-      subjectPrefix: "Completed Split Sheet"
-    }));
-    mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+    // alreadySigned retries converge interrupted archival and missing completion mail.
+    try {
+      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+        title: "All Signatures Completed",
+        subjectPrefix: "Completed Split Sheet"
+      }));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return res.status(500).render("auth-message", {
+          title: "Server error",
+          message: "Completion was interrupted. Retry the signing link to finish archival.",
+          details: error.message,
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null,
+          supportEmail
+        });
+      }
+      throw error;
+    }
   }
 
   const signer = (mutation.doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token) || mutation.signer;
@@ -6138,13 +6356,26 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow) {
-    await archiveSupersededSourceIfRevisionComplete(mutation.doc);
-    ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
-      title: "All Signatures Completed",
-      subjectPrefix: "Completed Split Sheet"
-    }));
-    mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed")) {
+    try {
+      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+        title: "All Signatures Completed",
+        subjectPrefix: "Completed Split Sheet"
+      }));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return res.status(500).render("auth-message", {
+          title: "Server error",
+          message: "Completion was interrupted. Retry the signing link to finish archival.",
+          details: error.message,
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null,
+          supportEmail
+        });
+      }
+      throw error;
+    }
   }
 
   const signer = mutation.signer;
@@ -6191,21 +6422,46 @@ app.post("/split-sheet/pdf/:id/refresh-link", splitSheetPublicLimiter, async (re
     details: "Links expire for security. Signed-in owners can always download from their vault.",
     actionHref: "/",
     actionLabel: "Return home",
-    debugLink: null
+    debugLink: null,
+    supportEmail
   };
   if (!contributor || String(doc.status || "").toLowerCase() !== "completed") {
     return res.status(200).render("auth-message", generic);
   }
   try {
+    const beforeToken = doc.payload?.pdfAccessToken || null;
+    const beforeEpoch = doc.payload?.pdfLinkEpoch || null;
+    const beforeExpireAt = doc.payload?.pdfLegacyLinksExpireAt || null;
     ensurePdfAccessToken(doc);
+    const tokenOrEpochChanged = doc.payload.pdfAccessToken !== beforeToken
+      || String(doc.payload.pdfLinkEpoch || "") !== String(beforeEpoch || "")
+      || String(doc.payload.pdfLegacyLinksExpireAt || "") !== String(beforeExpireAt || "");
+    if (tokenOrEpochChanged) {
+      doc.updatedAt = nowIso();
+      await saveSubmissionRow(doc);
+    }
     const link = pdfDownloadUrl(doc, { purpose: "final" });
-    await sendMail({
-      to: email,
+    const emailResult = await sendEmail({
+      to: [email],
       subject: `Fresh download link — ${doc.payload?.songTitle || "Split sheet"}`,
       html: `<p>Here is a fresh download link for <b>${escapeHtml(doc.payload?.songTitle || "your split sheet")}</b>.</p><p><a href="${escapeHtml(link)}">Download final PDF</a></p><p>This link expires for security. Submission ID: ${escapeHtml(doc.id)}</p>`
     });
+    if (!emailResult?.ok) {
+      console.error(JSON.stringify({
+        event: "pdf_refresh_email_failed",
+        docId: doc.id,
+        code: emailResult?.reason || emailResult?.code || "delivery_failed",
+        message: emailResult?.error || emailResult?.reason || "Fresh PDF link email was not delivered",
+        skipped: Boolean(emailResult?.skipped)
+      }));
+    }
   } catch (error) {
-    console.error("PDF refresh link failed:", error.message || error);
+    console.error(JSON.stringify({
+      event: "pdf_refresh_email_failed",
+      docId: doc.id,
+      code: error.code || "exception",
+      message: error.message || String(error)
+    }));
   }
   return res.status(200).render("auth-message", generic);
 });
@@ -6229,9 +6485,17 @@ async function sendLocalFinalPdf(res, docJson, inline) {
   return true;
 }
 app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
-  const docJson = await loadSubmission(req.params.id);
+  let docJson = await loadSubmission(req.params.id);
   if (!docJson) return res.status(404).send("Not found");
   if (docJson.type !== "split-sheet") return res.status(400).send("Not a split sheet");
+  if (String(docJson.status || "").toLowerCase() === "completed" && docJson.payload?.revisionOfId) {
+    try {
+      await reconcileRevisionArchival(docJson);
+    } catch (error) {
+      if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
+    }
+    docJson = await loadSubmission(docJson.id) || docJson;
+  }
   const inline = wantsInlinePdf(req);
   res.setHeader("Cache-Control", "private, no-store");
   if (!canDownloadSplitPdf(req, docJson)) {

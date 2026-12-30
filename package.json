@@ -7,8 +7,10 @@
   "scripts": {
     "dev": "node --use-system-ca server.js",
     "start": "node --use-system-ca server.js",
-    "test": "node --test tests/auth-security.cjs tests/release-security.cjs tests/launch-regressions.cjs tests/email-journeys.cjs tests/analytics.cjs tests/month1-seo.cjs tests/workflow-upgrades.cjs tests/agreement-integrity.cjs tests/revision-pdf-integrity.cjs && node tests/smoke.cjs",
+    "lint:undef": "eslint --no-eslintrc --config .eslintrc.cjs server.js \"services/**/*.js\"",
+    "test": "npm run lint:undef && node --test tests/auth-security.cjs tests/release-security.cjs tests/launch-regressions.cjs tests/email-journeys.cjs tests/analytics.cjs tests/month1-seo.cjs tests/workflow-upgrades.cjs tests/agreement-integrity.cjs tests/revision-pdf-integrity.cjs && node tests/smoke.cjs",
     "test:browser": "node --test tests/browser-signing.cjs",
+    "test:browser:webkit:docker": "node scripts/run-webkit-browser-tests-docker.cjs",
     "test:workflow": "node --test tests/workflow-upgrades.cjs",
     "brand:build": "node scripts/build-brand-assets.cjs",
     "n8n:build-onboarding": "node scripts/build-onboarding-workflows.cjs",
@@ -56,6 +58,7 @@
     "better-sqlite3@12.11.1": true
   },
   "devDependencies": {
+    "eslint": "^8.57.1",
     "playwright": "^1.49.1"
   }
 }

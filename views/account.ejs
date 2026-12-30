@@ -116,6 +116,10 @@
               <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
                 <div class="small"><%= doc.payload.revisionAuthorityNote %></div>
               <% } %>
+              <% const legacySigners = (doc.payload && doc.payload.contributors || []).filter((c) => c && c.signedAt && c.signedIdentityRecord && c.signedIdentityRecord.migratedFromLegacy && c.signedIdentityRecord.historicalTermsUnverified); %>
+              <% if (legacySigners.length) { %>
+                <div class="small">Legacy signature evidence: <%= legacySigners.length %> signature<%= legacySigners.length === 1 ? "" : "s" %> collected before ownership binding. Historical terms at signing were not recorded and are not independently verified.</div>
+              <% } %>
             </div>
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>

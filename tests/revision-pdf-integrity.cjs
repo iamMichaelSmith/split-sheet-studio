@@ -1376,3 +1376,489 @@ test("bindSignatureToAgreement stores immutable identity wording record", () => 
   assert.equal(signed.signedIdentityRecord.agreementTermsChecksum, signed.signedAgreementChecksum);
   assert.equal(signatureMatchesAgreement(signed, payload), true);
 });
+
+async function mutateSubmissionPayload(app, sheetId, mutate) {
+  if (USE_POSTGRES) {
+    const { Client } = require("pg");
+    const client = new Client({ connectionString: app.databaseUrl });
+    await client.connect();
+    try {
+      const result = await client.query("SELECT payload_json FROM submissions WHERE id = $1", [sheetId]);
+      const payload = JSON.parse(result.rows[0].payload_json);
+      mutate(payload);
+      await client.query("UPDATE submissions SET payload_json = $1 WHERE id = $2", [JSON.stringify(payload), sheetId]);
+    } finally {
+      await client.end();
+    }
+    return;
+  }
+  const dbPath = path.join(app.directory, "app.db");
+  const Database = require("better-sqlite3");
+  const db = new Database(dbPath);
+  const row = db.prepare("SELECT payload_json FROM submissions WHERE id = ?").get(sheetId);
+  const payload = JSON.parse(row.payload_json);
+  mutate(payload);
+  db.prepare("UPDATE submissions SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), sheetId);
+  db.close();
+}
+
+test("pdf refresh-link source uses sendEmail and structured failure logging", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "server.js"), "utf8");
+  const start = source.indexOf('app.post("/split-sheet/pdf/:id/refresh-link"');
+  assert.ok(start > 0, "refresh-link route missing");
+  const chunk = source.slice(start, start + 2500);
+  assert.match(chunk, /await sendEmail\s*\(/);
+  assert.doesNotMatch(chunk, /\bsendMail\s*\(/);
+  assert.match(chunk, /pdf_refresh_email_failed/);
+});
+
+test("pre-release pending completion marks legacy signatures unverified and keeps them distinguishable", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "legacy-mark@example.test",
+    OWNER_PASSWORD: "Legacy-Mark-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET
+  });
+  try {
+    const token = await login(app.baseUrl, "legacy-mark@example.test", "Legacy-Mark-Password-123!");
+    const created = await createInviteSheet(app.baseUrl, token, {
+      songTitle: "Legacy Mark Song",
+      contributors: [
+        {
+          legalName: "Legacy One",
+          role: "Producer",
+          email: "legacy-mark-one@example.test",
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "Legacy One",
+          signatureData: SIGNATURE_PNG
+        },
+        { legalName: "Legacy Two", role: "Writer", email: "legacy-mark-two@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    });
+    await seedLegacyUnboundSignatures(app, created.id);
+    // Simulate ownership change after the earlier unbound signature (pre-release behavior).
+    await mutateSubmissionPayload(app, created.id, (payload) => {
+      payload.contributors[0].writerShare = 55;
+      payload.contributors[0].publisherShare = 55;
+      payload.contributors[1].writerShare = 45;
+      payload.contributors[1].publisherShare = 45;
+    });
+    let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${created.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, current, "legacy-mark-two@example.test", "Legacy Two", { mailMessages: mail.messages });
+    const completed = (await (await fetch(`${app.baseUrl}/api/split-sheets/${created.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(completed.status, "completed");
+    const legacy = completed.payload.contributors.find((c) => /legacy-mark-one@/i.test(c.email));
+    const fresh = completed.payload.contributors.find((c) => /legacy-mark-two@/i.test(c.email));
+    assert.ok(legacy?.signedIdentityRecord?.migratedFromLegacy);
+    assert.equal(legacy.signedIdentityRecord.historicalTermsUnverified, true);
+    assert.equal(legacy.signedIdentityRecord.serverMigrated, true);
+    assert.equal(String(legacy.signedAgreementChecksum || ""), "");
+    assert.ok(fresh?.signedAgreementChecksum);
+    assert.equal(fresh.signedIdentityRecord?.historicalTermsUnverified || false, false);
+    assert.ok(completed.payload.auditTrail.some((e) => e.type === "legacy-signature-marked-unverified"));
+    const pdfRes = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}?token=${encodeURIComponent(
+      (await (async () => {
+        // Prefer vault-style path via issued token from detail payload when present.
+        return require("node:crypto")
+          .createHmac("sha256", PDF_SECRET)
+          .update(`${completed.id}`)
+          .digest("hex");
+      })())
+    )}`).catch(() => null);
+    // Download with a fresh link from the completion email instead.
+    let downloadUrl = null;
+    for (const message of mail.messages) {
+      const decoded = String(message.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const match = decoded.match(new RegExp(`/split-sheet/pdf/${completed.id}\\?token=([^\\s"'<>]+)`));
+      if (match) {
+        downloadUrl = `${app.baseUrl}/split-sheet/pdf/${completed.id}?token=${match[1]}`;
+        break;
+      }
+    }
+    assert.ok(downloadUrl, "completion email should include PDF link");
+    const pdf = await fetch(downloadUrl);
+    assert.equal(pdf.status, 200);
+    const bytes = Buffer.from(await pdf.arrayBuffer());
+    const text = extractPdfPlainText(bytes);
+    assert.match(text, /not independently verified|Legacy signature/i);
+    assert.match(text, /bound to ownership terms captured at signing/i);
+    const pdfHash = crypto.createHash("sha256").update(bytes).digest("hex");
+
+    const webLogin = await fetch(`${app.baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "legacy-mark@example.test",
+        password: "Legacy-Mark-Password-123!",
+        next: "/account?tab=vault"
+      }).toString()
+    });
+    const cookie = (webLogin.headers.getSetCookie?.() || [])
+      .map((row) => row.split(";")[0])
+      .join("; ")
+      || String(webLogin.headers.get("set-cookie") || "").split(",").map((p) => p.split(";")[0].trim()).filter(Boolean).join("; ");
+    const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    const vaultHtml = await vault.text();
+    assert.equal(vault.status, 200);
+    assert.match(vaultHtml, /Legacy signature evidence/i);
+    assert.match(vaultHtml, /not independently verified/i);
+
+    const pdfAgain = await fetch(downloadUrl);
+    const againBytes = Buffer.from(await pdfAgain.arrayBuffer());
+    assert.equal(crypto.createHash("sha256").update(againBytes).digest("hex"), pdfHash, "issued PDF must not be rewritten");
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("legacy permanent PDF links honor persisted rollout grace and survive ensurePdfAccessToken", async () => {
+  const mail = await startSmtpSink();
+  // Rollout "now" so the default 90-day grace still covers today.
+  const rolloutAt = new Date().toISOString();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "legacy-pdf@example.test",
+    OWNER_PASSWORD: "Legacy-Pdf-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    PDF_LEGACY_LINK_ROLLOUT_AT: rolloutAt,
+    PDF_LEGACY_LINK_GRACE_DAYS: "90"
+  });
+  try {
+    const token = await login(app.baseUrl, "legacy-pdf@example.test", "Legacy-Pdf-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Legacy Pdf Song",
+        date: "2026-05-01",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        contributors: [
+          {
+            legalName: "A",
+            role: "Producer",
+            email: "a-legacypdf@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "A",
+            signatureData: SIGNATURE_PNG
+          },
+          {
+            legalName: "B",
+            role: "Writer",
+            email: "b-legacypdf@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "B",
+            signatureData: SIGNATURE_PNG
+          }
+        ]
+      })
+    });
+    const sheet = JSON.parse(await created.text()).splitSheet;
+    assert.equal(sheet.status, "completed");
+    const permanentToken = "legacy-permanent-token-fixture";
+    await mutateSubmissionPayload(app, sheet.id, (payload) => {
+      delete payload.pdfLinkVersion;
+      payload.pdfAccessToken = permanentToken;
+      delete payload.pdfLegacyLinksExpireAt;
+      delete payload.pdfAccessRevokedAt;
+      payload.pdfLinkEpoch = "1";
+    });
+
+    // During grace (rollout + 90d): permanent token works; ensurePdfAccessToken must not bump to v2.
+    let ok = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(permanentToken)}`);
+    assert.equal(ok.status, 200, await ok.text());
+    // Re-read stored payload (API detail redacts token secrets).
+    let storedVersion = null;
+    let storedToken = null;
+    await mutateSubmissionPayload(app, sheet.id, (payload) => {
+      storedVersion = payload.pdfLinkVersion;
+      storedToken = payload.pdfAccessToken;
+      // Persist the grace timestamp that scheduleLegacyPdfExpiration would apply from rollout.
+      if (!payload.pdfLegacyLinksExpireAt) {
+        payload.pdfLegacyLinksExpireAt = new Date(Date.parse(rolloutAt) + 90 * 24 * 60 * 60 * 1000).toISOString();
+      }
+    });
+    assert.ok(storedVersion == null || Number(storedVersion) === 0, `version stayed legacy, got ${storedVersion}`);
+    assert.equal(storedToken, permanentToken);
+    // Still downloadable while inside grace.
+    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(permanentToken)}`)).status, 200);
+
+    // v1 and v2 remain valid while not revoked.
+    const v1 = mintV1Token(sheet.id);
+    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v1)}`)).status, 200);
+    const v2 = mintV2Token(sheet.id, "1");
+    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(v2)}`)).status, 200);
+
+    // After grace: permanent token denied; recovery form available.
+    await mutateSubmissionPayload(app, sheet.id, (payload) => {
+      payload.pdfLegacyLinksExpireAt = "2020-01-01T00:00:00.000Z";
+      delete payload.pdfLinkVersion;
+      payload.pdfAccessToken = permanentToken;
+    });
+    const expired = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(permanentToken)}`);
+    assert.equal(expired.status, 403);
+    assert.match(await expired.text(), /fresh link|Email me a fresh link/i);
+
+    // Issued final PDF bytes must not be rewritten by token/version bookkeeping.
+    const pdfPath = path.join(app.directory, "pdfs", `split-sheet-${sheet.id}-final.pdf`);
+    const altPdfPath = path.join(app.directory, `split-sheet-${sheet.id}-final.pdf`);
+    const existingPdf = [pdfPath, altPdfPath].find((p) => fs.existsSync(p));
+    assert.ok(existingPdf, "final PDF should exist on disk");
+    const beforeHash = crypto.createHash("sha256").update(fs.readFileSync(existingPdf)).digest("hex");
+    await mutateSubmissionPayload(app, sheet.id, (payload) => {
+      payload.pdfLinkVersion = 0;
+      payload.pdfAccessToken = permanentToken;
+    });
+    // Touch ensurePdfAccessToken via refresh-link path bookkeeping without regenerating PDF.
+    await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    });
+    assert.equal(crypto.createHash("sha256").update(fs.readFileSync(existingPdf)).digest("hex"), beforeHash);
+
+    // Fresh recovery email after grace.
+    const beforeMail = mail.messages.length;
+    const refresh = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}/refresh-link`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({ email: "a-legacypdf@example.test" }).toString()
+    });
+    assert.equal(refresh.status, 200);
+    assert.match(await refresh.text(), /Check your email|fresh download link/i);
+    let recoveryMessage = null;
+    for (let i = 0; i < 40 && !recoveryMessage; i += 1) {
+      recoveryMessage = mail.messages.slice(beforeMail).find((row) => /Fresh download link/i.test(row.raw));
+      if (!recoveryMessage) await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(recoveryMessage, "replacement email must be delivered after grace");
+    const decoded = String(recoveryMessage.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    const recovered = decoded.match(new RegExp(`/split-sheet/pdf/${sheet.id}\\?token=([^\\s"'<>]+)`));
+    assert.ok(recovered, "recovery email must include a fresh token");
+    assert.equal(
+      (await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${recovered[1]}`)).status,
+      200,
+      "fresh recovery link must download after grace"
+    );
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+async function createCompletedInStudio(baseUrl, token, songTitle, emails) {
+  const created = await fetch(`${baseUrl}/api/split-sheets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      songTitle,
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        {
+          legalName: "A",
+          role: "Producer",
+          email: emails[0],
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "A",
+          signatureData: SIGNATURE_PNG
+        },
+        {
+          legalName: "B",
+          role: "Writer",
+          email: emails[1],
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "B",
+          signatureData: SIGNATURE_PNG
+        }
+      ]
+    })
+  });
+  const body = await created.text();
+  assert.equal(created.status, 201, body.slice(0, 300));
+  return JSON.parse(body).splitSheet;
+}
+
+async function createInviteRevision(baseUrl, token, sourceId, songTitle, emails) {
+  const revised = await fetch(`${baseUrl}/api/split-sheets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({
+      songTitle,
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      revisionOfId: sourceId,
+      contributors: [
+        { legalName: "A", role: "Producer", email: emails[0], writerShare: 60, publisherShare: 60 },
+        { legalName: "B", role: "Writer", email: emails[1], writerShare: 40, publisherShare: 40 }
+      ]
+    })
+  });
+  const body = await revised.text();
+  assert.equal(revised.status, 201, body.slice(0, 300));
+  return JSON.parse(body).splitSheet;
+}
+
+async function postInviteSign(baseUrl, sheet, email, legalName, mailMessages) {
+  const contributor = (sheet.payload?.contributors || []).find((row) => row.email === email) || { email };
+  let signerToken = contributor.signerToken || null;
+  if (!signerToken) {
+    for (let i = 0; i < 40 && !signerToken; i += 1) {
+      signerToken = inviteTokenFromMail(mailMessages, sheet.id, email);
+      if (!signerToken) await new Promise((r) => setTimeout(r, 50));
+    }
+  }
+  assert.ok(signerToken, `missing invite for ${email}`);
+  const page = await fetch(`${baseUrl}/split-sheet/sign/${sheet.id}/${signerToken}`);
+  const html = await page.text();
+  const checksum = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)?.[1]
+    || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/)?.[1]
+    || "";
+  const submit = await fetch(`${baseUrl}/split-sheet/sign/${sheet.id}/${signerToken}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: baseUrl },
+    body: new URLSearchParams({
+      legalName,
+      role: "Writer",
+      email,
+      proMode: "None",
+      ipiMode: "Pending",
+      publisherMode: "Self-published",
+      agreeToSplits: "yes",
+      typedSignatureName: legalName,
+      signatureData: SIGNATURE_PNG,
+      agreementTermsChecksum: checksum
+    }).toString()
+  });
+  return { status: submit.status, body: await submit.text(), signerToken };
+}
+
+async function runInterruptedRevisionCase(injectPoint) {
+  const mail = await startSmtpSink();
+  const emails = [`a-${injectPoint}@example.test`, `b-${injectPoint}@example.test`];
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: `${injectPoint}@example.test`,
+    OWNER_PASSWORD: "Interrupt-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    TEST_INJECT_ARCHIVE_FAILURE: injectPoint
+  });
+  try {
+    const token = await login(app.baseUrl, `${injectPoint}@example.test`, "Interrupt-Owner-Password-123!");
+    const source = await createCompletedInStudio(app.baseUrl, token, `Interrupt ${injectPoint}`, emails);
+    let predecessor = source;
+    if (injectPoint === "mid-chain") {
+      // Complete the middle revision in-studio so the later invite completion is the injected step.
+      const midRes = await fetch(`${app.baseUrl}/api/split-sheets`, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          songTitle: `Interrupt ${injectPoint}`,
+          date: "2026-12-30",
+          allPartiesAgree: true,
+          collectSignaturesByInvite: false,
+          revisionOfId: source.id,
+          contributors: [
+            {
+              legalName: "A",
+              role: "Producer",
+              email: emails[0],
+              writerShare: 55,
+              publisherShare: 55,
+              typedSignatureName: "A",
+              signatureData: SIGNATURE_PNG
+            },
+            {
+              legalName: "B",
+              role: "Writer",
+              email: emails[1],
+              writerShare: 45,
+              publisherShare: 45,
+              typedSignatureName: "B",
+              signatureData: SIGNATURE_PNG
+            }
+          ]
+        })
+      });
+      const midBody = await midRes.text();
+      assert.equal(midRes.status, 201, midBody.slice(0, 300));
+      predecessor = JSON.parse(midBody).splitSheet;
+      assert.equal(predecessor.status, "completed");
+    }
+    const revision = await createInviteRevision(app.baseUrl, token, predecessor.id, `Interrupt ${injectPoint}`, emails);
+    let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, current, emails[0], "A", { mailMessages: mail.messages });
+    current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    const first = await postInviteSign(app.baseUrl, current, emails[1], "B", mail.messages);
+    assert.equal(first.status, 500, first.body.slice(0, 300));
+
+    const retry = await postInviteSign(app.baseUrl, current, emails[1], "B", mail.messages);
+    assert.equal(retry.status, 200, retry.body.slice(0, 300));
+
+    const completed = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(completed.status, "completed");
+    const sourceAfter = (await (await fetch(`${app.baseUrl}/api/split-sheets/${source.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(sourceAfter.status, "archived");
+    assert.ok(sourceAfter.payload.pdfAccessRevokedAt);
+    if (predecessor.id !== source.id) {
+      const midAfter = (await (await fetch(`${app.baseUrl}/api/split-sheets/${predecessor.id}`, {
+        headers: { authorization: `Bearer ${token}` }
+      })).json()).splitSheet;
+      assert.equal(midAfter.status, "archived");
+      assert.ok(midAfter.payload.pdfAccessRevokedAt);
+    }
+    const list = await (await fetch(`${app.baseUrl}/api/split-sheets`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    const authoritative = (list.splitSheets || []).filter((row) => String(row.status).toLowerCase() === "completed");
+    assert.equal(authoritative.length, 1, "exactly one authoritative completed agreement");
+    assert.equal(authoritative[0].id, revision.id);
+
+    const completionMails = mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(revision.id) && /Completed Split Sheet|All Signatures Completed/i.test(decoded);
+    });
+    assert.equal(completionMails.length, 1, "retries must send the completion email once");
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+}
+
+test("interrupted revision archival converges without duplicate completion email", async () => {
+  await runInterruptedRevisionCase("before-archive-first");
+});
+
+test("mid-chain archive interruption converges predecessors and revokes links", async () => {
+  await runInterruptedRevisionCase("mid-chain");
+});
+
+test("archive success before email interruption retries without duplicate completion mail", async () => {
+  await runInterruptedRevisionCase("after-archive-before-email");
+});

@@ -102,36 +102,82 @@ function isLegacyAgreementBinding(payload = {}) {
 
 function stripClientLegacyBindingMarkers(payload = {}) {
   if (!payload || typeof payload !== "object") return payload;
+  // Reject client attempts to force the legacy/compatibility path.
   delete payload.legacySignatureBinding;
   for (const contributor of payload.contributors || []) {
-    if (contributor && typeof contributor === "object") {
-      delete contributor.legacySignatureBinding;
+    if (!contributor || typeof contributor !== "object") continue;
+    delete contributor.legacySignatureBinding;
+    delete contributor._serverLegacyMigration;
+    // Forged migration claims without the serverMigrated marker are discarded.
+    const record = contributor.signedIdentityRecord;
+    if (record && typeof record === "object" && record.serverMigrated !== true) {
+      delete record.migratedFromLegacy;
+      delete record.historicalTermsUnverified;
+      delete record.serverMigrated;
+      delete record.legacyEvidenceNote;
+      delete record.agreementTermsObservedAtMigration;
     }
   }
   return payload;
 }
 
+function isServerLegacyMigratedSignature(contributor = {}) {
+  const record = contributor?.signedIdentityRecord;
+  return Boolean(
+    contributor?.signedAt
+    && record
+    && record.migratedFromLegacy === true
+    && record.historicalTermsUnverified === true
+    && record.serverMigrated === true
+  );
+}
+
+/**
+ * Pre-release signatures had no ownership binding. Mark them clearly as
+ * historical/unverified — do NOT invent a verified checksum match against
+ * whatever terms happen to be stored now (ownership may have changed).
+ */
 function migrateLegacySignaturesOntoCurrentTerms(payload = {}, checksum) {
   for (const row of payload.contributors || []) {
     if (!row?.signedAt) continue;
     if (String(row.signedAgreementChecksum || "").trim()) continue;
-    // Pre-release signatures had no binding stamp. Adopt them onto the current
-    // ownership checksum when this release first binds a new signature or completes.
-    row.signedAgreementChecksum = checksum;
-    row.signedIdentityRecord = row.signedIdentityRecord || {
+    if (isServerLegacyMigratedSignature(row)) continue;
+    row.signedIdentityRecord = {
       capturedAt: row.signedAt,
       legalName: String(row.legalName || "").trim(),
       email: String(row.email || "").trim().toLowerCase(),
       role: String(row.role || "").trim(),
       identityMethod: String(row.identityMethod || "legacy-migrated").trim(),
-      agreementTermsChecksum: checksum,
+      // Record the terms present at migration for audit context only — not a verification claim.
+      agreementTermsObservedAtMigration: checksum,
       agreementVersion: row.agreementVersion || "remote-split-v1",
       rightsScope: String(payload.rightsScope || "composition"),
       songTitle: String(payload.songTitle || "").trim(),
-      agreementBindingVersion: AGREEMENT_BINDING_VERSION,
-      migratedFromLegacy: true
+      agreementBindingVersion: 0,
+      migratedFromLegacy: true,
+      historicalTermsUnverified: true,
+      serverMigrated: true,
+      legacyEvidenceNote:
+        "Signature collected before ownership binding existed. Historical terms at the moment of signing were not recorded and are not independently verified."
     };
+    row._serverLegacyMigration = true;
+    appendLegacyMigrationAudit(payload, row);
   }
+}
+
+function appendLegacyMigrationAudit(payload, contributor) {
+  payload.auditTrail = Array.isArray(payload.auditTrail) ? payload.auditTrail : [];
+  const email = String(contributor.email || "").trim().toLowerCase();
+  const already = payload.auditTrail.some(
+    (event) => event?.type === "legacy-signature-marked-unverified" && String(event.email || "").toLowerCase() === email
+  );
+  if (already) return;
+  payload.auditTrail.push({
+    type: "legacy-signature-marked-unverified",
+    at: new Date().toISOString(),
+    email,
+    note: "Pre-release signature retained; historical ownership terms were not captured at signing."
+  });
 }
 
 function stampAgreementBinding(payload = {}) {
@@ -169,14 +215,25 @@ function bindSignatureToAgreement(contributor, payload, extras = {}) {
 }
 
 function allowsLegacySignatureBinding(contributor = {}, payload = {}) {
+  if (isServerLegacyMigratedSignature(contributor)) return true;
   return isLegacyAgreementBinding(payload);
+}
+
+function legacySignatureEvidenceLabel(contributor = {}) {
+  if (!isServerLegacyMigratedSignature(contributor) && !contributor?.signedIdentityRecord?.migratedFromLegacy) {
+    return null;
+  }
+  return "Legacy signature — historical ownership terms were not captured at signing and are not independently verified.";
 }
 
 /**
  * True when the stored signature still matches current ownership terms.
+ * Server-migrated legacy signatures are allowed to keep in-flight sheets completable
+ * but remain marked unverified (no invented verified checksum).
  */
 function signatureMatchesAgreement(contributor, payload) {
   if (!contributor?.signedAt) return false;
+  if (isServerLegacyMigratedSignature(contributor)) return true;
   const actual = String(contributor.signedAgreementChecksum || "").trim();
   if (!actual) return allowsLegacySignatureBinding(contributor, payload);
   return actual === agreementTermsChecksum(payload);
@@ -228,6 +285,8 @@ module.exports = {
   hasSignedContributor,
   isCompletedDocument,
   isLegacyAgreementBinding,
+  isServerLegacyMigratedSignature,
+  legacySignatureEvidenceLabel,
   ownershipTermsEqual,
   sharesAreFrozen,
   signatureMatchesAgreement,

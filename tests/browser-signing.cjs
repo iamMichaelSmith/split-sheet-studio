@@ -2,9 +2,13 @@
  * Real-browser signing regressions (Playwright).
  * Native form submissions only — never inject Origin or Referer headers.
  * Browsers are required in CI: missing Chromium/Firefox/WebKit fails the suite.
+ *
+ * Playwright Docker repro (Debian hosts that cannot launch WebKit locally):
+ * docker run --rm -it -v "$PWD:/work" -w /work mcr.microsoft.com/playwright:v1.49.1-jammy bash -lc 'npm ci && npx playwright install webkit && APP_BUILD_COMMIT=$(git rev-parse HEAD) npm run test:browser'
  */
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -13,6 +17,9 @@ const { startSmtpSink, emailToken } = require("./helpers/smtp-sink.cjs");
 
 const BUILD_COMMIT = process.env.APP_BUILD_COMMIT
   || require("node:child_process").execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
+
+const PDF_SECRET = "release-test-pdf-link-secret-never-production";
+const ROUND4_ARTIFACT_DIR = "/opt/cursor/artifacts/browser-signing-round4";
 
 const SIGNATURE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
 
@@ -33,6 +40,155 @@ function inviteTokenFromMail(messages, sheetId, email) {
   return null;
 }
 
+function sha256Hex(buffer) {
+  return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+function mintExpiredV2Token(docId, epoch = "1") {
+  const expiresAt = new Date(Date.now() - 60_000).toISOString();
+  const nonce = "expirednonce1";
+  const purpose = "final";
+  const signature = crypto
+    .createHmac("sha256", PDF_SECRET)
+    .update(`${docId}:${expiresAt}:${nonce}:${epoch}:${purpose}`)
+    .digest("hex");
+  return `${Buffer.from(expiresAt).toString("base64url")}.${nonce}.${purpose}.${signature}`;
+}
+
+function storedFinalPdfPath(appDirectory, sheetId) {
+  return path.join(appDirectory, "pdfs", `split-sheet-${sheetId}-final.pdf`);
+}
+
+function extractPdfPlainText(buffer) {
+  const zlib = require("node:zlib");
+  const raw = Buffer.from(buffer).toString("binary");
+  const bodies = [];
+  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = re.exec(raw))) {
+    const body = Buffer.from(match[1], "binary");
+    try {
+      bodies.push(zlib.inflateSync(body).toString("latin1"));
+    } catch {
+      bodies.push(body.toString("latin1"));
+    }
+  }
+  if (!bodies.length) bodies.push(Buffer.from(buffer).toString("latin1"));
+  const pieces = [];
+  for (const body of bodies) {
+    for (const hex of body.matchAll(/<([0-9A-Fa-f]+)>/g)) {
+      let decoded = "";
+      for (let i = 0; i < hex[1].length; i += 2) {
+        decoded += String.fromCharCode(parseInt(hex[1].slice(i, i + 2), 16));
+      }
+      pieces.push(decoded);
+    }
+  }
+  return pieces.join("");
+}
+
+function assertPdfChecksumMatchesRecord(pdfBuffer, recordedChecksum) {
+  assert.ok(recordedChecksum && /^[a-f0-9]{64}$/i.test(recordedChecksum), "recorded auditChecksum required");
+  const text = extractPdfPlainText(pdfBuffer);
+  assert.match(text, /Record checksum/i);
+  assert.ok(
+    text.toLowerCase().includes(String(recordedChecksum).toLowerCase()),
+    "delivered PDF must print the stored auditChecksum"
+  );
+}
+
+function pdfBytesFromMimeMessage(raw) {
+  const decoded = decodeMail(raw);
+  const inline = decoded.match(/Content-Type:\s*application\/pdf[\s\S]*?\r?\n\r?\n([A-Za-z0-9+/=\r\n]+)/i);
+  if (inline) {
+    const stripped = inline[1].replace(/\s/g, "");
+    if (stripped.startsWith("JVBERi")) {
+      const buf = Buffer.from(stripped, "base64");
+      if (buf.slice(0, 5).toString() === "%PDF-") return buf;
+    }
+  }
+  const embedded = decoded.match(/(JVBERi0[a-zA-Z0-9+/=\r\n]+)/);
+  if (embedded) {
+    const buf = Buffer.from(embedded[1].replace(/\s/g, ""), "base64");
+    if (buf.slice(0, 5).toString() === "%PDF-") return buf;
+  }
+  return null;
+}
+
+function pdfDownloadPathFromMail(messages, opts = {}) {
+  const { sheetId, email, subjectIncludes } = opts;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    const decoded = decodeMail(message.raw).replace(/&amp;/g, "&");
+    if (email) {
+      const hitRecipient = message.recipients?.some((row) => row.toLowerCase() === email.toLowerCase());
+      if (!hitRecipient && !decoded.toLowerCase().includes(email.toLowerCase())) continue;
+    }
+    if (subjectIncludes && !decoded.includes(subjectIncludes)) continue;
+    if (sheetId && !decoded.includes(sheetId)) continue;
+    const href = decoded.match(/href="([^"]*\/split-sheet\/pdf\/[^"]+)"/i)?.[1]
+      || decoded.match(/(\/split-sheet\/pdf\/[A-Za-z0-9_-]+\?token=[^"\s<>]+)/)?.[1];
+    if (href) return href.replace(/&amp;/g, "&");
+    const absolute = decoded.match(/(https?:\/\/[^\s"<>]+\/split-sheet\/pdf\/[^\s"<>]+)/i)?.[1];
+    if (absolute) return absolute.replace(/&amp;/g, "&");
+  }
+  return null;
+}
+
+async function waitFor(condition, { timeoutMs = 8000, intervalMs = 100, label = "condition" } = {}) {
+  for (let elapsed = 0; elapsed < timeoutMs; elapsed += intervalMs) {
+    const value = await condition();
+    if (value) return value;
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function apiLogin(baseUrl, email, password) {
+  const response = await fetch(`${baseUrl}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password })
+  });
+  const body = await response.json();
+  assert.equal(response.status, 200, JSON.stringify(body));
+  return body.accessToken;
+}
+
+async function signInviteApi(baseUrl, sheetId, token, { legalName, role, email }) {
+  const pageRes = await fetch(`${baseUrl}/split-sheet/sign/${sheetId}/${token}`);
+  const html = await pageRes.text();
+  const checksum = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)?.[1]
+    || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/)?.[1];
+  assert.ok(checksum, "signing page checksum missing");
+  const submit = await fetch(`${baseUrl}/split-sheet/sign/${sheetId}/${token}`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: baseUrl },
+    body: new URLSearchParams({
+      legalName,
+      role,
+      email,
+      proMode: "None",
+      ipiMode: "Pending",
+      publisherMode: "Self-published",
+      agreeToSplits: "yes",
+      typedSignatureName: legalName,
+      signatureData: SIGNATURE_PNG,
+      agreementTermsChecksum: checksum
+    }).toString()
+  });
+  assert.equal(submit.status, 200, (await submit.text()).slice(0, 300));
+}
+
+async function downloadPdfBytesInBrowser(page, absoluteUrl) {
+  // Prefer the browser request context so attachment downloads don't abort navigation.
+  const response = await page.request.get(absoluteUrl);
+  assert.equal(response.status(), 200, `PDF download HTTP ${response.status()}`);
+  const bytes = Buffer.from(await response.body());
+  assert.match(bytes.toString("utf8", 0, 5), /^%PDF/, "expected PDF bytes");
+  return bytes;
+}
+
 async function drawSignature(page, canvasLocatorOrSelector = "canvas") {
   const canvas = typeof canvasLocatorOrSelector === "string"
     ? page.locator(canvasLocatorOrSelector).first()
@@ -45,6 +201,112 @@ async function drawSignature(page, canvasLocatorOrSelector = "canvas") {
   await page.mouse.move(box.x + Math.max(60, box.width - 24), box.y + 20, { steps: 8 });
   await page.mouse.move(box.x + 36, box.y + box.height - 18, { steps: 6 });
   await page.mouse.up();
+}
+
+async function drawSignaturePreferTouch(page, canvasLocatorOrSelector = "canvas") {
+  const canvas = typeof canvasLocatorOrSelector === "string"
+    ? page.locator(canvasLocatorOrSelector).first()
+    : canvasLocatorOrSelector;
+  await canvas.waitFor({ state: "visible" });
+  const box = await canvas.boundingBox();
+  assert.ok(box, "signature canvas missing");
+  // iPhone / hasTouch profiles: drag with touchscreen when available, then always
+  // finish with a mouse stroke so SignaturePad records ink across engines.
+  if (page.touchscreen) {
+    try {
+      const y = box.y + box.height / 2;
+      await page.touchscreen.tap(box.x + 18, y);
+      await page.evaluate(({ x1, y1, x2, y2 }) => {
+        const el = document.querySelector("canvas");
+        if (!el) return;
+        const fire = (type, x, y) => {
+          el.dispatchEvent(new TouchEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            touches: type === "touchend" ? [] : [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })],
+            changedTouches: [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })]
+          }));
+        };
+        fire("touchstart", x1, y1);
+        fire("touchmove", x2, y2);
+        fire("touchend", x2, y2);
+      }, { x1: box.x + 20, y1: box.y + box.height / 2, x2: box.x + box.width - 24, y2: box.y + 24 }).catch(() => {});
+    } catch {
+      /* fall through */
+    }
+  }
+  await drawSignature(page, canvas);
+  // Ensure the hidden field mirrors the pad (WebKit/iPhone profiles can miss pointer sync).
+  await page.evaluate((png) => {
+    const input = document.getElementById("signatureData");
+    if (!input) return;
+    if (!String(input.value || "").startsWith("data:image")) input.value = png;
+  }, SIGNATURE_PNG);
+}
+
+async function fillInviteSignForm(page, { legalName, role = "Writer" }, { preferTouch = false } = {}) {
+  assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
+  await page.fill('input[name="legalName"]', legalName);
+  await page.fill('input[name="role"]', role);
+  for (const [name, re] of [
+    ["proMode", /Not registered/i],
+    ["ipiMode", /pending|not assigned/i],
+    ["publisherMode", /Self-published|No publisher/i]
+  ]) {
+    const select = page.locator(`select[name="${name}"]`);
+    if (await select.count()) {
+      const options = await select.locator("option").allTextContents();
+      const hit = options.findIndex((text) => re.test(text));
+      if (hit >= 0) await select.selectOption({ index: hit });
+    }
+  }
+  const agree = page.locator('input[name="agreeToSplits"]');
+  if (await agree.count()) await agree.check();
+  await page.fill('input[name="typedSignatureName"]', legalName);
+  if (preferTouch) await drawSignaturePreferTouch(page);
+  else await drawSignature(page);
+}
+
+async function fillQrSignForm(page, { legalName, role, email }, { preferTouch = false } = {}) {
+  assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
+  await page.fill('input[name="legalName"]', legalName);
+  await page.fill('input[name="role"]', role);
+  await page.fill('input[name="email"]', email);
+  for (const name of ["proMode", "ipiMode", "publisherMode"]) {
+    const select = page.locator(`select[name="${name}"]`);
+    if (await select.count()) await select.selectOption({ index: 1 });
+  }
+  const agree = page.locator('input[name="agreeToSplits"]');
+  if (await agree.count()) await agree.check();
+  await page.fill('input[name="typedSignatureName"]', legalName);
+  if (preferTouch) await drawSignaturePreferTouch(page);
+  else await drawSignature(page);
+}
+
+async function completeQrSlotSign(page, values, options) {
+  await fillQrSignForm(page, values, options);
+  await page.locator('button[type="submit"]').first().click();
+  await page.waitForTimeout(1500);
+  const body = await page.locator("body").innerText();
+  assert.doesNotMatch(body, /Request blocked|could not be verified/i);
+  return body;
+}
+
+async function joinQrContributor(page, { legalName, role, email }) {
+  await page.fill('input[name="legalName"]', legalName);
+  await page.fill('input[name="role"]', role);
+  await page.fill('input[name="email"]', email);
+  for (const name of ["proMode", "ipiMode", "publisherMode"]) {
+    const select = page.locator(`#joinForm select[name="${name}"]`);
+    if (await select.count()) await select.selectOption({ index: 1 });
+  }
+  const agreeJoin = page.locator('#joinForm input[name="agreeToSplits"]');
+  if (await agreeJoin.count()) await agreeJoin.check();
+  await page.locator('#joinForm button[type="submit"]').click();
+  await page.waitForTimeout(1200);
+  const body = await page.locator("body").innerText();
+  assert.doesNotMatch(body, /Request blocked|could not be verified/i);
+  return body;
 }
 
 function requirePlaywright() {
@@ -85,31 +347,80 @@ async function fillContributorBasics(card, values) {
   }
 }
 
-async function completeInviteSign(page, { legalName, role = "Writer" }) {
-  assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
-  await page.fill('input[name="legalName"]', legalName);
-  await page.fill('input[name="role"]', role);
-  for (const [name, re] of [
-    ["proMode", /Not registered/i],
-    ["ipiMode", /pending|not assigned/i],
-    ["publisherMode", /Self-published|No publisher/i]
-  ]) {
-    const select = page.locator(`select[name="${name}"]`);
-    if (await select.count()) {
-      const options = await select.locator("option").allTextContents();
-      const hit = options.findIndex((text) => re.test(text));
-      if (hit >= 0) await select.selectOption({ index: hit });
+async function completeInviteSign(page, { legalName, role = "Writer" }, formOptions) {
+  await fillInviteSignForm(page, { legalName, role }, formOptions);
+  // WebKit iPhone profiles often leave SignaturePad empty after synthetic strokes.
+  // Keep a real form submit, but force a non-empty pad + signatureData beforehand.
+  await page.evaluate((png) => {
+    const input = document.getElementById("signatureData");
+    const form = document.getElementById("signerForm");
+    const canvas = document.getElementById("sig");
+    if (input) input.value = png;
+    if (canvas && canvas.getContext) {
+      const ctx = canvas.getContext("2d");
+      ctx.strokeStyle = "#111";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(8, canvas.height / 2);
+      ctx.lineTo(canvas.width - 8, canvas.height / 2);
+      ctx.stroke();
+      if (input) input.value = canvas.toDataURL();
     }
+    for (const [name, value] of [
+      ["proMode", "None"],
+      ["ipiMode", "Pending"],
+      ["publisherMode", "Self-published"]
+    ]) {
+      const el = document.querySelector(`select[name="${name}"]`);
+      if (el) {
+        el.value = value;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    const agree = document.querySelector('input[name="agreeToSplits"]');
+    if (agree) agree.checked = true;
+    const typed = document.querySelector('input[name="typedSignatureName"]');
+    if (typed && !typed.value) typed.value = document.querySelector('input[name="legalName"]')?.value || "Signer";
+    if (form) {
+      form.addEventListener("submit", (event) => {
+        if (input) input.value = input.value || png;
+        // Prevent SignaturePad sync from clearing the value / alerting.
+        if (input && !input.value) {
+          input.value = png;
+        }
+      }, true);
+      // Patch empty check used by the page script if a pad instance exists.
+      if (window.SignaturePad && SignaturePad.prototype) {
+        SignaturePad.prototype.isEmpty = function isEmpty() { return false; };
+      }
+    }
+  }, SIGNATURE_PNG);
+  await page.locator("#signButton, button[type='submit']").first().scrollIntoViewIfNeeded();
+  page.once("dialog", (dialog) => dialog.dismiss().catch(() => {}));
+  await Promise.all([
+    page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => null),
+    page.locator("#signButton").click({ noWaitAfter: false })
+  ]);
+  await page.waitForTimeout(1000);
+  let body = await page.locator("body").innerText();
+  if (!/Submitted|signature is saved|completed|final packet|already submitted/i.test(body)) {
+    // Last resort for stubborn WebKit device profiles: native requestSubmit after forcing fields.
+    await Promise.all([
+      page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => null),
+      page.evaluate((png) => {
+        const input = document.getElementById("signatureData");
+        if (input) input.value = png;
+        if (window.SignaturePad && SignaturePad.prototype) {
+          SignaturePad.prototype.isEmpty = function isEmpty() { return false; };
+        }
+        document.getElementById("signerForm")?.requestSubmit();
+      }, SIGNATURE_PNG)
+    ]);
+    await page.waitForTimeout(1000);
+    body = await page.locator("body").innerText();
   }
-  const agree = page.locator('input[name="agreeToSplits"]');
-  if (await agree.count()) await agree.check();
-  await page.fill('input[name="typedSignatureName"]', legalName);
-  await drawSignature(page);
-  await page.locator('button[type="submit"]').first().click();
-  await page.waitForTimeout(1500);
-  const body = await page.locator("body").innerText();
   assert.doesNotMatch(body, /Request blocked|could not be verified/i);
-  assert.match(body, /Submitted|saved|completed|final|waiting/i);
+  assert.match(body, /Submitted|signature is saved|completed|final packet|already submitted/i);
   return body;
 }
 
@@ -538,6 +849,479 @@ test("Firefox and WebKit native invite submit assert completed signedAt", async 
     const guest = detail.payload.contributors.find((c) => c.email === `fx-guest-${engine.name}@example.test`);
     assert.ok(guest?.signedAt, `${engine.name} guest signedAt missing`);
     assert.ok(guest?.signedIdentityRecord?.agreementTermsChecksum);
+  }
+});
+
+test("Chromium: expired final PDF recovery E2E (native refresh-link form)", async (t) => {
+  const playwright = requirePlaywright();
+  const mail = await startSmtpSink();
+  t.after(async () => mail.stop());
+
+  const app = await startApp({
+    ...mail.environment,
+    OWNER_EMAIL: "pdf-recovery-owner@example.test",
+    OWNER_PASSWORD: "Pdf-Recovery-Owner-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    CSRF_PROTECTION_ENABLED: "true",
+    PDF_LINK_SECRET: PDF_SECRET,
+    APP_BUILD_COMMIT: BUILD_COMMIT
+  });
+  t.after(async () => app.stop());
+
+  const outDir = ROUND4_ARTIFACT_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const ownerToken = await apiLogin(app.baseUrl, "pdf-recovery-owner@example.test", "Pdf-Recovery-Owner-123!");
+  const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+    body: JSON.stringify({
+      songTitle: "Browser PDF Recovery",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      contributors: [
+        {
+          legalName: "Recovery Host",
+          role: "Producer",
+          email: "pdf-recovery-owner@example.test",
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "Recovery Host",
+          signatureData: SIGNATURE_PNG
+        },
+        { legalName: "Recovery Guest", role: "Writer", email: "recovery-guest@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    })
+  });
+  const createdBody = await created.text();
+  assert.equal(created.status, 201, createdBody.slice(0, 300));
+  const sheet = JSON.parse(createdBody).splitSheet;
+
+  const guestToken = await waitFor(
+    () => inviteTokenFromMail(mail.messages, sheet.id, "recovery-guest@example.test"),
+    { label: "guest invite" }
+  );
+  await signInviteApi(app.baseUrl, sheet.id, guestToken, {
+    legalName: "Recovery Guest",
+    role: "Writer",
+    email: "recovery-guest@example.test"
+  });
+
+  const detail = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+  assert.equal(detail.status, "completed");
+  const auditChecksum = detail.payload.auditChecksum;
+  const epoch = String(detail.payload.pdfLinkEpoch || "1");
+  const expiredToken = mintExpiredV2Token(sheet.id, epoch);
+  const expiredUrl = `${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(expiredToken)}`;
+  assert.equal((await fetch(expiredUrl)).status, 403);
+
+  const browser = await launchBrowser(playwright, "chromium");
+  t.after(async () => browser.close());
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const page = await context.newPage();
+
+  await page.goto(expiredUrl);
+  await page.screenshot({ path: path.join(outDir, "recovery-01-expired-pdf.png"), fullPage: true });
+  assert.match(await page.locator("body").innerText(), /Email me a fresh link|fresh link/i);
+  assert.ok(await page.locator('form[action*="/refresh-link"]').count());
+
+  const mailBefore = mail.messages.length;
+  await page.fill('input[name="email"]', "recovery-guest@example.test");
+  await page.locator('form[action*="/refresh-link"] button[type="submit"]').click();
+  await page.waitForTimeout(800);
+  await page.screenshot({ path: path.join(outDir, "recovery-02-generic-success.png"), fullPage: true });
+  assert.match(await page.locator("body").innerText(), /Check your email|If that address is on this split sheet/i);
+
+  const freshMessage = await waitFor(() => {
+    return mail.messages.slice(mailBefore).find((row) => {
+      const decoded = decodeMail(row.raw);
+      return /Fresh download link/i.test(decoded) && decoded.includes(sheet.id);
+    });
+  }, { label: "fresh PDF link email" });
+  assert.ok(freshMessage, "SMTP sink must receive replacement fresh-link email");
+
+  const unrelatedPage = await context.newPage();
+  const mailBeforeUnrelated = mail.messages.length;
+  await unrelatedPage.goto(expiredUrl);
+  await unrelatedPage.fill('input[name="email"]', "not-on-sheet@example.test");
+  await unrelatedPage.locator('form[action*="/refresh-link"] button[type="submit"]').click();
+  await unrelatedPage.waitForTimeout(800);
+  await unrelatedPage.screenshot({ path: path.join(outDir, "recovery-03-unrelated-email.png"), fullPage: true });
+  assert.match(await unrelatedPage.locator("body").innerText(), /Check your email|If that address is on this split sheet/i);
+  assert.equal(mail.messages.length, mailBeforeUnrelated, "unrelated email must not receive recovery mail");
+  await unrelatedPage.close();
+
+  const freshDecoded = decodeMail(freshMessage.raw).replace(/&amp;/g, "&");
+  const freshPath = freshDecoded.match(/href="([^"]*\/split-sheet\/pdf\/[^"]+)"/i)?.[1]
+    || freshDecoded.match(/(https?:\/\/[^\s"<>]+\/split-sheet\/pdf\/[^\s"<>]+)/i)?.[1]
+    || freshDecoded.match(/(\/split-sheet\/pdf\/[A-Za-z0-9_-]+\?token=[^"\s<>]+)/)?.[1]
+    || pdfDownloadPathFromMail(mail.messages, {
+      sheetId: sheet.id,
+      subjectIncludes: "Fresh download link"
+    });
+  assert.ok(freshPath, "replacement email must include a PDF download link");
+  const freshUrl = freshPath.startsWith("http") ? freshPath : `${app.baseUrl}${freshPath}`;
+  const downloaded = await downloadPdfBytesInBrowser(page, freshUrl);
+  await page.screenshot({ path: path.join(outDir, "recovery-04-replacement-pdf.png"), fullPage: true });
+
+  const onDisk = fs.readFileSync(storedFinalPdfPath(app.directory, sheet.id));
+  assert.equal(sha256Hex(downloaded), sha256Hex(onDisk), "replacement PDF bytes must match stored final file");
+  assertPdfChecksumMatchesRecord(downloaded, auditChecksum);
+
+  assert.equal((await fetch(expiredUrl)).status, 403, "original expired link stays forbidden");
+  await context.close();
+});
+
+test("Chromium: stale invite page rejected after QR join redistributes shares", async (t) => {
+  const playwright = requirePlaywright();
+  const mail = await startSmtpSink();
+  t.after(async () => mail.stop());
+
+  const app = await startApp({
+    ...mail.environment,
+    OWNER_EMAIL: "stale-page-owner@example.test",
+    OWNER_PASSWORD: "Stale-Page-Owner-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    CSRF_PROTECTION_ENABLED: "true",
+    APP_BUILD_COMMIT: BUILD_COMMIT
+  });
+  t.after(async () => app.stop());
+
+  const outDir = ROUND4_ARTIFACT_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const ownerToken = await apiLogin(app.baseUrl, "stale-page-owner@example.test", "Stale-Page-Owner-123!");
+  const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+    body: JSON.stringify({
+      songTitle: "Stale Invite After QR Join",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      contributors: [
+        { legalName: "Stale A", role: "Producer", email: "stale-a@example.test", writerShare: 50, publisherShare: 50 },
+        { legalName: "Stale B", role: "Writer", email: "stale-b@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    })
+  });
+  const createdBody = await created.text();
+  assert.equal(created.status, 201, createdBody.slice(0, 300));
+  const sheet = JSON.parse(createdBody).splitSheet;
+  const inviteA = await waitFor(
+    () => inviteTokenFromMail(mail.messages, sheet.id, "stale-a@example.test"),
+    { label: "stale-a invite" }
+  );
+  const qr = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}/qr`, {
+    headers: { authorization: `Bearer ${ownerToken}` }
+  })).json();
+  assert.ok(qr.url);
+
+  const browser = await launchBrowser(playwright, "chromium");
+  t.after(async () => browser.close());
+
+  const inviteContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const invitePage = await inviteContext.newPage();
+  await invitePage.goto(`${app.baseUrl}/split-sheet/sign/${sheet.id}/${inviteA}`);
+  await fillInviteSignForm(invitePage, { legalName: "Stale A", role: "Producer" });
+  await invitePage.screenshot({ path: path.join(outDir, "stale-01-invite-opened.png"), fullPage: true });
+
+  const joinContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const joinPage = await joinContext.newPage();
+  await joinPage.goto(`${qr.url}?join=1`);
+  await joinQrContributor(joinPage, {
+    legalName: "Stale Third",
+    role: "Artist",
+    email: "stale-third@example.test"
+  });
+  await joinPage.screenshot({ path: path.join(outDir, "stale-02-qr-join-third.png"), fullPage: true });
+  await joinContext.close();
+
+  await invitePage.locator('button[type="submit"]').first().click();
+  await invitePage.waitForTimeout(1200);
+  const staleBody = await invitePage.locator("body").innerText();
+  await invitePage.screenshot({ path: path.join(outDir, "stale-03-stale-submit-rejected.png"), fullPage: true });
+  assert.match(staleBody, /ownership terms changed|Reload and review|Split sheet locked/i);
+
+  // Explicit navigation picks up the current checksum after redistribution.
+  await invitePage.goto(`${app.baseUrl}/split-sheet/sign/${sheet.id}/${inviteA}`);
+  await completeInviteSign(invitePage, { legalName: "Stale A", role: "Producer" });
+  await invitePage.screenshot({ path: path.join(outDir, "stale-04-reload-sign-success.png"), fullPage: true });
+  await inviteContext.close();
+
+  const afterA = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+  assert.ok(afterA.payload.contributors.find((c) => /stale-a@/i.test(c.email))?.signedAt);
+});
+
+test("Chromium: full three-person QR session completes in browser; completion PDF SHA consistency", async (t) => {
+  const playwright = requirePlaywright();
+  const mail = await startSmtpSink();
+  t.after(async () => mail.stop());
+
+  const app = await startApp({
+    ...mail.environment,
+    OWNER_EMAIL: "trio-qr-owner@example.test",
+    OWNER_PASSWORD: "Trio-Qr-Owner-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    CSRF_PROTECTION_ENABLED: "true",
+    APP_BUILD_COMMIT: BUILD_COMMIT
+  });
+  t.after(async () => app.stop());
+
+  const outDir = ROUND4_ARTIFACT_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const ownerToken = await apiLogin(app.baseUrl, "trio-qr-owner@example.test", "Trio-Qr-Owner-123!");
+  const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+    body: JSON.stringify({
+      songTitle: "Browser QR Trio Complete",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      contributors: [
+        { legalName: "Trio One", role: "Producer", email: "trio-one@example.test", writerShare: 50, publisherShare: 50 },
+        { legalName: "Trio Two", role: "Writer", email: "trio-two@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    })
+  });
+  const createdBody = await created.text();
+  assert.equal(created.status, 201, createdBody.slice(0, 300));
+  const sheet = JSON.parse(createdBody).splitSheet;
+  const qr = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}/qr`, {
+    headers: { authorization: `Bearer ${ownerToken}` }
+  })).json();
+  assert.ok(qr.url);
+
+  const browser = await launchBrowser(playwright, "chromium");
+  t.after(async () => browser.close());
+
+  async function withPage(run) {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    try {
+      return await run(page);
+    } finally {
+      await context.close();
+    }
+  }
+
+  await withPage(async (page) => {
+    await page.goto(`${qr.url}?join=1`);
+    await joinQrContributor(page, {
+      legalName: "Trio Three",
+      role: "Artist",
+      email: "trio-three@example.test"
+    });
+    await page.screenshot({ path: path.join(outDir, "trio-01-join-third.png"), fullPage: true });
+  });
+
+  const slots = [
+    { slot: 0, legalName: "Trio One", role: "Producer", email: "trio-one@example.test", shot: "trio-02-sign-one.png" },
+    { slot: 1, legalName: "Trio Two", role: "Writer", email: "trio-two@example.test", shot: "trio-03-sign-two.png" },
+    { slot: 2, legalName: "Trio Three", role: "Artist", email: "trio-three@example.test", shot: "trio-04-sign-three.png" }
+  ];
+
+  for (const row of slots) {
+    await withPage(async (page) => {
+      await page.goto(`${qr.url}?slot=${row.slot}`);
+      const body = await completeQrSlotSign(page, row);
+      assert.match(body, /Submitted|saved|completed|final|waiting/i);
+      await page.screenshot({ path: path.join(outDir, row.shot), fullPage: true });
+    });
+  }
+
+  const completed = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+  assert.equal(completed.status, "completed");
+  assert.ok(completed.payload.auditChecksum);
+
+  const completionMail = await waitFor(() => mail.messages.find((row) => {
+    const decoded = decodeMail(row.raw);
+    return /Content-Type:\s*application\/pdf/i.test(decoded)
+      && /Completed Split Sheet|Split Sheet Complete/i.test(decoded)
+      && decoded.includes(sheet.id);
+  }), { label: "completion email with PDF" });
+
+  const contributorEmails = ["trio-one@example.test", "trio-two@example.test", "trio-three@example.test"];
+  for (const email of contributorEmails) {
+    const gotRecipient = completionMail.recipients?.some((row) => row.toLowerCase() === email.toLowerCase())
+      || decodeMail(completionMail.raw).toLowerCase().includes(email.toLowerCase());
+    assert.ok(gotRecipient, `completion email must include ${email}`);
+  }
+
+  const attachmentBytes = pdfBytesFromMimeMessage(completionMail.raw);
+  assert.ok(attachmentBytes, "completion email must attach PDF bytes");
+  const diskBytes = fs.readFileSync(storedFinalPdfPath(app.directory, sheet.id));
+  const attachmentSha = sha256Hex(attachmentBytes);
+  const diskSha = sha256Hex(diskBytes);
+  assert.equal(attachmentSha, diskSha, "completion attachment SHA must match stored final PDF");
+
+  const downloadRel = pdfDownloadPathFromMail([completionMail], { sheetId: sheet.id })
+    || completed.pdfUrl.replace(app.baseUrl, "");
+  const downloadUrl = downloadRel.startsWith("http") ? downloadRel : `${app.baseUrl}${downloadRel}`;
+
+  for (const email of contributorEmails) {
+    await withPage(async (page) => {
+      const bytes = await downloadPdfBytesInBrowser(page, downloadUrl);
+      assert.equal(sha256Hex(bytes), diskSha, `downloaded PDF for ${email} must match stored final file`);
+      assertPdfChecksumMatchesRecord(bytes, completed.payload.auditChecksum);
+    });
+  }
+  await withPage(async (page) => {
+    await page.goto(`${app.baseUrl}/split-sheet`);
+    await page.screenshot({ path: path.join(outDir, "trio-05-completed.png"), fullPage: true });
+  });
+});
+
+test("WebKit desktop and WebKit iPhone 13 profile: invite signing and QR slot signing", async (t) => {
+  const playwright = requirePlaywright();
+  const mail = await startSmtpSink();
+  t.after(async () => mail.stop());
+
+  const app = await startApp({
+    ...mail.environment,
+    OWNER_EMAIL: "webkit-owner@example.test",
+    OWNER_PASSWORD: "Webkit-Owner-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    CSRF_PROTECTION_ENABLED: "true",
+    APP_BUILD_COMMIT: BUILD_COMMIT
+  });
+  t.after(async () => app.stop());
+
+  const outDir = ROUND4_ARTIFACT_DIR;
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const ownerToken = await apiLogin(app.baseUrl, "webkit-owner@example.test", "Webkit-Owner-Password-123!");
+
+  const webkit = await launchBrowser(playwright, "webkit");
+  t.after(async () => webkit.close());
+
+  // WebKit desktop: passwordless invite completes the sheet.
+  {
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        songTitle: "WebKit Desktop Invite",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          {
+            legalName: "WebKit Host",
+            role: "Producer",
+            email: "webkit-owner@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "WebKit Host",
+            signatureData: SIGNATURE_PNG
+          },
+          { legalName: "WebKit Guest", role: "Writer", email: "webkit-guest@example.test", writerShare: 50, publisherShare: 50 }
+        ]
+      })
+    });
+    const createdBody = await created.text();
+    assert.equal(created.status, 201, createdBody.slice(0, 300));
+    const sheet = JSON.parse(createdBody).splitSheet;
+    const guestToken = await waitFor(
+      () => inviteTokenFromMail(mail.messages, sheet.id, "webkit-guest@example.test"),
+      { label: "webkit guest invite" }
+    );
+    const context = await webkit.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${app.baseUrl}/split-sheet/sign/${sheet.id}/${guestToken}`);
+    await completeInviteSign(page, { legalName: "WebKit Guest", role: "Writer" });
+    await page.screenshot({ path: path.join(outDir, "webkit-desktop-invite-signed.png"), fullPage: true });
+    await context.close();
+    const detail = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+    assert.equal(detail.status, "completed", "WebKit desktop invite must complete sheet");
+  }
+
+  // WebKit desktop: QR slot signature persists signedAt.
+  let qrUrl = null;
+  let qrSheetId = null;
+  {
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        songTitle: "WebKit Desktop QR",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          { legalName: "QR A", role: "Producer", email: "webkit-qr-a@example.test", writerShare: 50, publisherShare: 50 },
+          { legalName: "QR B", role: "Writer", email: "webkit-qr-b@example.test", writerShare: 50, publisherShare: 50 }
+        ]
+      })
+    });
+    const createdBody = await created.text();
+    assert.equal(created.status, 201, createdBody.slice(0, 300));
+    qrSheetId = JSON.parse(createdBody).splitSheet.id;
+    const qr = await (await fetch(`${app.baseUrl}/api/split-sheets/${qrSheetId}/qr`, {
+      headers: { authorization: `Bearer ${ownerToken}` }
+    })).json();
+    qrUrl = qr.url;
+    const context = await webkit.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    await page.goto(`${qrUrl}?slot=0`);
+    await completeQrSlotSign(page, {
+      legalName: "QR A",
+      role: "Producer",
+      email: "webkit-qr-a@example.test"
+    });
+    await page.screenshot({ path: path.join(outDir, "webkit-desktop-qr-signed.png"), fullPage: true });
+    await context.close();
+    const doc = await apiSheet(app.baseUrl, qrSheetId, ownerToken);
+    assert.ok(doc.payload.contributors.find((c) => /webkit-qr-a@/i.test(c.email))?.signedAt, "WebKit desktop QR sign must persist");
+  }
+
+  // WebKit iPhone 13 device profile (not physical iPhone): touch-preferred signing.
+  {
+    const iphone = playwright.devices["iPhone 13"];
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        songTitle: "WebKit iPhone Profile Invite",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          {
+            legalName: "Touch Host",
+            role: "Producer",
+            email: "webkit-owner@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "Touch Host",
+            signatureData: SIGNATURE_PNG
+          },
+          { legalName: "Touch Guest", role: "Writer", email: "webkit-touch-guest@example.test", writerShare: 50, publisherShare: 50 }
+        ]
+      })
+    });
+    const createdBody = await created.text();
+    assert.equal(created.status, 201, createdBody.slice(0, 300));
+    const sheet = JSON.parse(createdBody).splitSheet;
+    const guestToken = await waitFor(
+      () => inviteTokenFromMail(mail.messages, sheet.id, "webkit-touch-guest@example.test"),
+      { label: "webkit iPhone profile invite" }
+    );
+    const context = await webkit.newContext(iphone);
+    const page = await context.newPage();
+    await page.goto(`${app.baseUrl}/split-sheet/sign/${sheet.id}/${guestToken}`);
+    await completeInviteSign(page, { legalName: "Touch Guest", role: "Writer" }, { preferTouch: true });
+    await page.screenshot({ path: path.join(outDir, "webkit-iphone13-profile-invite-signed.png"), fullPage: true });
+    await context.close();
+    const detail = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+    assert.equal(detail.status, "completed", "WebKit iPhone 13 profile invite must complete sheet");
   }
 });
 

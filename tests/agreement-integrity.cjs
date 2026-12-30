@@ -68,6 +68,38 @@ test("legacy signatures without checksum match when the document lacks a binding
   }), false);
 });
 
+test("server migration marks legacy signatures unverified without inventing a verified checksum", () => {
+  const {
+    stampAgreementBinding,
+    isServerLegacyMigratedSignature,
+    legacySignatureEvidenceLabel,
+    AGREEMENT_BINDING_VERSION
+  } = require("../services/agreement-integrity");
+  const payload = {
+    songTitle: "Legacy Migrate",
+    rightsScope: "composition",
+    contributors: [
+      {
+        email: "a@example.com",
+        legalName: "A",
+        writerShare: 60,
+        publisherShare: 60,
+        signedAt: "2026-01-01T00:00:00.000Z"
+      },
+      { email: "b@example.com", legalName: "B", writerShare: 40, publisherShare: 40 }
+    ]
+  };
+  stampAgreementBinding(payload);
+  assert.equal(payload.agreementBindingVersion, AGREEMENT_BINDING_VERSION);
+  const legacy = payload.contributors[0];
+  assert.equal(String(legacy.signedAgreementChecksum || ""), "");
+  assert.equal(isServerLegacyMigratedSignature(legacy), true);
+  assert.equal(legacy.signedIdentityRecord.historicalTermsUnverified, true);
+  assert.match(legacySignatureEvidenceLabel(legacy), /not independently verified/i);
+  assert.equal(signatureMatchesAgreement(legacy, payload), true);
+  assert.ok(payload.auditTrail.some((event) => event.type === "legacy-signature-marked-unverified"));
+});
+
 test("client-supplied legacySignatureBinding cannot force legacy on stamped documents", () => {
   const {
     assertAllSignaturesMatchAgreement,
@@ -84,7 +116,12 @@ test("client-supplied legacySignatureBinding cannot force legacy on stamped docu
         writerShare: 100,
         publisherShare: 100,
         signedAt: "2026-12-30T00:00:00.000Z",
-        legacySignatureBinding: true
+        legacySignatureBinding: true,
+        signedIdentityRecord: {
+          migratedFromLegacy: true,
+          historicalTermsUnverified: true
+          // missing serverMigrated — must not count
+        }
       }
     ]
   };
