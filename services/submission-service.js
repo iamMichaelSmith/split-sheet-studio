@@ -166,6 +166,49 @@ function createSqliteAdapter(db) {
       const submissions = rows.map(rowToSubmission);
       if (!type) return submissions;
       return submissions.filter((submission) => submission.type === type);
+    },
+    async runInTransaction(work) {
+      // Manual BEGIN/COMMIT so awaited work stays inside the same SQLite transaction.
+      db.exec("BEGIN IMMEDIATE");
+      const ops = {
+        createSubmission: (submission) => {
+          upsertStmt.run(submissionToRow(submission));
+          return rowToSubmission(getByIdStmt.get(submission.id));
+        },
+        saveSubmission: (submission) => {
+          upsertStmt.run(submissionToRow(submission));
+          return rowToSubmission(getByIdStmt.get(submission.id));
+        },
+        saveSubmissionIfUnchanged: (submission, expectedUpdatedAt) => {
+          const row = submissionToRow(submission);
+          const result = db.prepare(`
+            UPDATE submissions SET
+              type = @type,
+              status = @status,
+              owner_user_id = @ownerUserId,
+              owner_email = @ownerEmail,
+              created_at = @createdAt,
+              updated_at = @updatedAt,
+              ip = @ip,
+              user_agent = @userAgent,
+              last_reminder_run_json = @lastReminderRunJson,
+              payload_json = @payloadJson
+            WHERE id = @id AND updated_at = @expectedUpdatedAt
+          `).run({ ...row, expectedUpdatedAt });
+          if (result.changes < 1) return null;
+          return rowToSubmission(getByIdStmt.get(submission.id));
+        },
+        getSubmission: (id) => rowToSubmission(getByIdStmt.get(id)),
+        deleteSubmission: (id) => deleteByIdStmt.run(id).changes > 0
+      };
+      try {
+        const result = await work(ops);
+        db.exec("COMMIT");
+        return result;
+      } catch (error) {
+        try { db.exec("ROLLBACK"); } catch {}
+        throw error;
+      }
     }
   };
 }
@@ -308,6 +351,84 @@ function createPostgresAdapter(pool) {
       const submissions = result.rows.map(rowToSubmission);
       if (!type) return submissions;
       return submissions.filter((submission) => submission.type === type);
+    },
+    async runInTransaction(work) {
+      await ready;
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        const tx = {
+          async createSubmission(submission) {
+            const row = submissionToRow(submission);
+            const result = await client.query(`
+              INSERT INTO submissions (
+                id, type, status, owner_user_id, owner_email,
+                created_at, updated_at, ip, user_agent, last_reminder_run_json, payload_json
+              )
+              VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+              ON CONFLICT(id) DO UPDATE SET
+                type = excluded.type,
+                status = excluded.status,
+                owner_user_id = excluded.owner_user_id,
+                owner_email = excluded.owner_email,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                ip = excluded.ip,
+                user_agent = excluded.user_agent,
+                last_reminder_run_json = excluded.last_reminder_run_json,
+                payload_json = excluded.payload_json
+              RETURNING *
+            `, [
+              row.id, row.type, row.status, row.ownerUserId, row.ownerEmail,
+              row.createdAt, row.updatedAt, row.ip, row.userAgent,
+              row.lastReminderRunJson, row.payloadJson
+            ]);
+            return rowToSubmission(result.rows[0]);
+          },
+          async saveSubmission(submission) {
+            return tx.createSubmission(submission);
+          },
+          async saveSubmissionIfUnchanged(submission, expectedUpdatedAt) {
+            const row = submissionToRow(submission);
+            const result = await client.query(`
+              UPDATE submissions SET
+                type = $2,
+                status = $3,
+                owner_user_id = $4,
+                owner_email = $5,
+                created_at = $6,
+                updated_at = $7,
+                ip = $8,
+                user_agent = $9,
+                last_reminder_run_json = $10,
+                payload_json = $11
+              WHERE id = $1 AND updated_at = $12
+              RETURNING *
+            `, [
+              row.id, row.type, row.status, row.ownerUserId, row.ownerEmail,
+              row.createdAt, row.updatedAt, row.ip, row.userAgent,
+              row.lastReminderRunJson, row.payloadJson, expectedUpdatedAt
+            ]);
+            return rowToSubmission(result.rows[0]);
+          },
+          async getSubmission(id) {
+            const result = await client.query(`SELECT * FROM submissions WHERE id = $1 FOR UPDATE`, [id]);
+            return rowToSubmission(result.rows[0]);
+          },
+          async deleteSubmission(id) {
+            const result = await client.query(`DELETE FROM submissions WHERE id = $1`, [id]);
+            return result.rowCount > 0;
+          }
+        };
+        const result = await work(tx);
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        try { await client.query("ROLLBACK"); } catch {}
+        throw error;
+      } finally {
+        client.release();
+      }
     }
   };
 }
@@ -395,6 +516,13 @@ function createSubmissionService({ db, legacySubmissionsDir, provider = "sqlite"
       return adapter.deleteSubmission(id);
     },
     listSubmissions,
+    async runInTransaction(work) {
+      await legacyImportReady;
+      if (typeof adapter.runInTransaction !== "function") {
+        throw new Error("Transactional submission updates are unavailable for this database adapter.");
+      }
+      return adapter.runInTransaction(work);
+    },
     async nextSplitVersion(songTitle) {
       const normalized = String(songTitle || "").trim().toLowerCase();
       if (!normalized) return 1;

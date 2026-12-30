@@ -89,23 +89,42 @@ function assertQrJoinAllowed(payload = {}) {
 
 function bindSignatureToAgreement(contributor, payload, extras = {}) {
   const checksum = agreementTermsChecksum(payload);
+  const identityRecord = {
+    capturedAt: extras.signedAt || contributor.signedAt || new Date().toISOString(),
+    legalName: String(extras.legalName || contributor.legalName || "").trim(),
+    email: String(extras.email || contributor.email || "").trim().toLowerCase(),
+    role: String(extras.role || contributor.role || "").trim(),
+    identityMethod: String(extras.identityMethod || contributor.identityMethod || "").trim(),
+    agreementTermsChecksum: checksum,
+    agreementVersion: extras.agreementVersion || contributor.agreementVersion || "remote-split-v1",
+    rightsScope: String(payload.rightsScope || "composition"),
+    songTitle: String(payload.songTitle || "").trim()
+  };
   return {
     ...contributor,
     ...extras,
     signedAgreementChecksum: checksum,
-    agreementVersion: extras.agreementVersion || contributor.agreementVersion || "remote-split-v1"
+    agreementVersion: identityRecord.agreementVersion,
+    signedIdentityRecord: identityRecord
   };
 }
 
 /**
+ * Pre-binding signatures are accepted only when the document or contributor is
+ * explicitly marked as legacy. New signed rows without a checksum fail closed.
+ */
+function allowsLegacySignatureBinding(contributor = {}, payload = {}) {
+  return contributor.legacySignatureBinding === true
+    || payload.legacySignatureBinding === true;
+}
+
+/**
  * True when the stored signature still matches current ownership terms.
- * Missing checksum on a signed contributor is accepted as a pre-release record
- * (signatures captured before checksum binding shipped).
  */
 function signatureMatchesAgreement(contributor, payload) {
   if (!contributor?.signedAt) return false;
   const actual = String(contributor.signedAgreementChecksum || "").trim();
-  if (!actual) return true; // grandfathered pre-release signatures
+  if (!actual) return allowsLegacySignatureBinding(contributor, payload);
   return actual === agreementTermsChecksum(payload);
 }
 
@@ -143,6 +162,7 @@ function assertClientSawCurrentTerms(payload = {}, submittedChecksum = "") {
 
 module.exports = {
   agreementTermsChecksum,
+  allowsLegacySignatureBinding,
   assertAllSignaturesMatchAgreement,
   assertClientSawCurrentTerms,
   assertDocumentMutable,
