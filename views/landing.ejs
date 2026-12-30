@@ -17,18 +17,21 @@
   <meta name="twitter:image" content="<%= socialImageUrl %>">
   <meta name="theme-color" content="#171311">
   <link rel="stylesheet" href="/style.css?v=2">
-  <link rel="stylesheet" href="/premium.css?v=3">
+  <link rel="stylesheet" href="/premium.css?v=4">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.homeGraph(supportEmail)) %></script>
   <script nonce="<%= cspNonce %>" type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "VideoObject",
     "name": "Music Split Sheet Explained: Lock the Split with Split Sheet Studio",
-    "description": "Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.",
-    "thumbnailUrl": "https://splitsheetstudio.com/explainer-v3-poster.webp",
-    "uploadDate": "2026-12-04",
-    "duration": "PT1M1S",
-    "contentUrl": "https://splitsheetstudio.com/explainer-v3-trimmed.mp4",
+    "description": "Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, and stalled sync deals. Split Sheet Studio works on the web or inside your DAW: add the song, set contributor shares that total 100%, then review and send for signatures in the room or by invite link. Everyone gets the same signed PDF.",
+    "thumbnailUrl": [
+      "https://splitsheetstudio.com/explainer-v4-poster.webp",
+      "https://splitsheetstudio.com/explainer-v4-poster.jpg"
+    ],
+    "uploadDate": "2026-12-29",
+    "duration": "PT42S",
+    "contentUrl": "https://splitsheetstudio.com/explainer-v4.mp4",
     "embedUrl": "https://splitsheetstudio.com/",
     "inLanguage": "en-US",
     "publisher": {
@@ -36,7 +39,7 @@
       "name": "Split Sheet Studio",
       "url": "https://splitsheetstudio.com"
     },
-    "transcript": "A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money. Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF. Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house."
+    "transcript": "Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, stalled sync deals. Meet Split Sheet Studio. Use it on the web or right inside your DAW. Step one, add the song details. Step two, add your contributors and their shares. Writer and publisher totals have to hit 100%. Split evenly or auto-balance. Step three, review it and send. Sign in the room or send an invite link. Then everyone gets the same signed PDF. Lock the split. Keep the momentum. Start free at splitsheetstudio.com."
   }
   </script>
   <link rel="stylesheet" href="/plugin-skins.css">
@@ -57,15 +60,18 @@
           </div>
         </div>
         <div class="hero-video" data-hero-video>
-          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1280" height="720" poster="/explainer-v3-poster.webp" aria-labelledby="hero-explainer-title">
-            <source src="/explainer-v3-trimmed.mp4" type="video/mp4">
-            Your browser does not support HTML5 video. <a href="/explainer-v3-trimmed.mp4">Download the explainer video</a>.
+          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
+            <source src="/explainer-v4.mp4" type="video/mp4">
+            <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
+            Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
           </video>
-          <button type="button" class="hero-poster" aria-controls="hero-explainer-player" hidden>
-            <svg class="hero-poster-wave" viewBox="0 0 1024 240" preserveAspectRatio="none" aria-hidden="true" focusable="false"><rect x="4" y="108" width="7" height="25" rx="3.5"/><rect x="20" y="92" width="7" height="56" rx="3.5"/><rect x="36" y="103" width="7" height="35" rx="3.5"/><rect x="52" y="99" width="7" height="42" rx="3.5"/><rect x="68" y="101" width="7" height="39" rx="3.5"/><rect x="84" y="91" width="7" height="59" rx="3.5"/><rect x="100" y="84" width="7" height="72" rx="3.5"/><rect x="116" y="81" width="7" height="79" rx="3.5"/><rect x="132" y="72" width="7" height="97" rx="3.5"/><rect x="148" y="85" width="7" height="71" rx="3.5"/><rect x="164" y="80" width="7" height="81" rx="3.5"/><rect x="180" y="91" width="7" height="59" rx="3.5"/><rect x="196" y="73" width="7" height="95" rx="3.5"/><rect x="212" y="84" width="7" height="72" rx="3.5"/><rect x="228" y="47" width="7" height="147" rx="3.5"/><rect x="244" y="69" width="7" height="102" rx="3.5"/><rect x="260" y="50" width="7" height="141" rx="3.5"/><rect x="276" y="67" width="7" height="106" rx="3.5"/><rect x="292" y="76" width="7" height="88" rx="3.5"/><rect x="308" y="67" width="7" height="107" rx="3.5"/><rect x="324" y="59" width="7" height="122" rx="3.5"/><rect x="340" y="32" width="7" height="177" rx="3.5"/><rect x="356" y="60" width="7" height="121" rx="3.5"/><rect x="372" y="26" width="7" height="189" rx="3.5"/><rect x="388" y="72" width="7" height="96" rx="3.5"/><rect x="404" y="59" width="7" height="122" rx="3.5"/><rect x="420" y="70" width="7" height="100" rx="3.5"/><rect x="436" y="40" width="7" height="161" rx="3.5"/><rect x="452" y="48" width="7" height="145" rx="3.5"/><rect x="468" y="22" width="7" height="197" rx="3.5"/><rect x="484" y="33" width="7" height="175" rx="3.5"/><rect x="500" y="42" width="7" height="156" rx="3.5"/><rect x="516" y="52" width="7" height="136" rx="3.5"/><rect x="532" y="69" width="7" height="102" rx="3.5"/><rect x="548" y="45" width="7" height="151" rx="3.5"/><rect x="564" y="62" width="7" height="116" rx="3.5"/><rect x="580" y="14" width="7" height="212" rx="3.5"/><rect x="596" y="69" width="7" height="103" rx="3.5"/><rect x="612" y="27" width="7" height="186" rx="3.5"/><rect x="628" y="65" width="7" height="111" rx="3.5"/><rect x="644" y="71" width="7" height="99" rx="3.5"/><rect x="660" y="65" width="7" height="110" rx="3.5"/><rect x="676" y="48" width="7" height="144" rx="3.5"/><rect x="692" y="41" width="7" height="158" rx="3.5"/><rect x="708" y="51" width="7" height="139" rx="3.5"/><rect x="724" y="42" width="7" height="157" rx="3.5"/><rect x="740" y="72" width="7" height="96" rx="3.5"/><rect x="756" y="74" width="7" height="93" rx="3.5"/><rect x="772" y="84" width="7" height="73" rx="3.5"/><rect x="788" y="61" width="7" height="119" rx="3.5"/><rect x="804" y="81" width="7" height="78" rx="3.5"/><rect x="820" y="53" width="7" height="134" rx="3.5"/><rect x="836" y="77" width="7" height="87" rx="3.5"/><rect x="852" y="73" width="7" height="95" rx="3.5"/><rect x="868" y="87" width="7" height="66" rx="3.5"/><rect x="884" y="94" width="7" height="52" rx="3.5"/><rect x="900" y="86" width="7" height="68" rx="3.5"/><rect x="916" y="90" width="7" height="61" rx="3.5"/><rect x="932" y="79" width="7" height="82" rx="3.5"/><rect x="948" y="98" width="7" height="45" rx="3.5"/><rect x="964" y="89" width="7" height="63" rx="3.5"/><rect x="980" y="105" width="7" height="30" rx="3.5"/><rect x="996" y="106" width="7" height="28" rx="3.5"/><rect x="1012" y="106" width="7" height="28" rx="3.5"/></svg>
-            <span class="hero-poster-brand" aria-hidden="true"><%- include('partials/brand-logo', { logoWidth: 40, logoHeight: 40, logoAlt: '', logoSmall: true }) %><span>Split Sheet <em>Studio</em></span></span>
-            <span class="hero-poster-cta"><span class="hero-poster-play" aria-hidden="true"><svg viewBox="0 0 24 24" width="30" height="30" focusable="false"><path d="M8 5.2v13.6a1 1 0 0 0 1.5.86l11-6.8a1 1 0 0 0 0-1.72l-11-6.8A1 1 0 0 0 8 5.2z" fill="currentColor"/></svg></span><span class="hero-poster-label">Watch the 60-second demo</span></span>
-            <span class="hero-poster-steps" aria-hidden="true"><span><b>01</b> Song</span><span><b>02</b> Contributors</span><span><b>03</b> Review &amp; Send</span></span>
+          <%# Poster already includes a play button, so the overlay is the image plus a text label only. %>
+          <button type="button" class="hero-poster hero-poster-image" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
+            <picture>
+              <source type="image/webp" srcset="/explainer-v4-poster.webp">
+              <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
+            </picture>
+            <span class="hero-poster-label">Watch the 42-second demo</span>
           </button>
         </div>
       </section>
@@ -103,9 +109,9 @@
             <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
             <details class="hero-video-transcript">
               <summary>Transcript</summary>
-              <p>A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money.</p>
-              <p>Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF.</p>
-              <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house.</p>
+              <p>Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, stalled sync deals.</p>
+              <p>Meet Split Sheet Studio. Use it on the web or right inside your DAW. Step one, add the song details. Step two, add your contributors and their shares. Writer and publisher totals have to hit 100%. Split evenly or auto-balance. Step three, review it and send. Sign in the room or send an invite link. Then everyone gets the same signed PDF.</p>
+              <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com.</p>
             </details>
           </div>
         </div>

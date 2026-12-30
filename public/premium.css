@@ -1097,28 +1097,28 @@ body.premium-site::before {
 .hero-video::before { content: ""; position: absolute; z-index: -1; inset: 8% 4%; background: rgba(214, 126, 67, .28); filter: blur(70px); }
 .hero-explainer-player { border-color: rgba(248, 215, 111, .45); border-radius: 16px; background: #140c08; box-shadow: 0 34px 90px rgba(8, 4, 2, .66); }
 .hero-poster {
-  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 22px 26px;
-  display: grid; grid-template: auto 1fr auto / minmax(0, 1fr); justify-items: center; align-items: center;
-  overflow: hidden;
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+  display: block; overflow: hidden;
   border: 1px solid rgba(248, 215, 111, .5); border-radius: 16px;
-  background: radial-gradient(ellipse at 50% 48%, #5a3820 0%, #2c1a11 48%, #160d09 100%);
-  color: var(--bm-ivory); font: inherit; text-align: center; cursor: pointer;
-  box-shadow: inset 0 1px rgba(255, 235, 213, .1), 0 34px 90px rgba(8, 4, 2, .66);
+  background: #140c08; color: var(--bm-ivory); font: inherit; text-align: center; cursor: pointer;
+  box-shadow: 0 34px 90px rgba(8, 4, 2, .66);
 }
 .hero-poster[hidden] { display: none; }
-.hero-poster::after { content: ""; position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse 34% 42% at 50% 50%, rgba(30, 18, 12, .92), transparent); }
-.hero-poster-wave { position: absolute; left: 0; top: 30%; width: 100%; height: 40%; fill: #e6b04a; opacity: .3; }
-.hero-poster-brand, .hero-poster-cta, .hero-poster-steps { position: relative; z-index: 1; }
-.hero-poster-brand { justify-self: start; display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; letter-spacing: -.02em; }
-.hero-poster-brand .brand-logo { width: 32px; height: 32px; overflow: hidden; border: 1px solid rgba(248, 215, 111, .7); border-radius: 50%; background: #080806; }
-.hero-poster-brand em { color: var(--bm-marigold); font-style: normal; }
-.hero-poster-cta { display: grid; justify-items: center; gap: 16px; }
-.hero-poster-play { width: 76px; height: 76px; display: grid; place-items: center; border-radius: 50%; background: var(--bm-gold-fill); color: var(--bm-gold-ink); box-shadow: 0 0 0 10px rgba(248, 215, 111, .14), 0 0 0 22px rgba(248, 215, 111, .06), 0 14px 40px rgba(0, 0, 0, .5); transition: transform .2s ease; }
-.hero-poster-play svg { margin-left: 3px; }
-.hero-poster:hover .hero-poster-play { transform: scale(1.07); }
-.hero-poster-label { margin-top: 6px; color: var(--bm-ivory); font-size: 20px; font-weight: 700; letter-spacing: -.02em; line-height: 1.2; }
-.hero-poster-steps { justify-self: stretch; display: flex; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--bm-line); color: var(--bm-sand); font-size: 13px; font-weight: 600; }
-.hero-poster-steps b { margin-right: 6px; color: var(--bm-marigold); }
+.hero-poster-image picture, .hero-poster-image .hero-poster-img { display: block; width: 100%; height: 100%; }
+.hero-poster-image .hero-poster-img {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  transition: transform .35s ease;
+}
+.hero-poster-image:hover .hero-poster-img,
+.hero-poster-image:focus-visible .hero-poster-img { transform: scale(1.02); }
+.hero-poster-image .hero-poster-label {
+  position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 1;
+  width: fit-content; max-width: calc(100% - 32px); margin: 0 auto; padding: 10px 16px;
+  border: 1px solid rgba(248, 215, 111, .55); border-radius: 999px;
+  background: rgba(20, 12, 8, .88); color: var(--bm-ivory);
+  font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2;
+  backdrop-filter: blur(10px); box-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+}
 
 .hero-explainer-video { margin: 0; padding-block: 64px; border-top: 1px solid var(--bm-line); background: rgba(10, 6, 4, .28); }
 .hero-explainer-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 64px; align-items: start; }
@@ -1353,14 +1353,7 @@ html:has(.vst-lightbox[open]) { overflow: hidden; }
   .hero-lede, .journal-hero p { font-size: 17px; }
   .hero-actions { margin-top: 24px; gap: 10px; }
   .premium-site .skin-release a.skin-release-download { width: 100%; }
-  .hero-poster { padding: 12px 14px; }
-  .hero-poster-brand { font-size: 13px; gap: 8px; }
-  .hero-poster-brand .brand-logo { width: 24px; height: 24px; }
-  .hero-poster-cta { gap: 10px; }
-  .hero-poster-play { width: 54px; height: 54px; box-shadow: 0 0 0 7px rgba(248, 215, 111, .14), 0 10px 28px rgba(0, 0, 0, .5); }
-  .hero-poster-play svg { width: 22px; height: 22px; }
-  .hero-poster-label { margin-top: 0; font-size: 16px; }
-  .hero-poster-steps { display: none; }
+  .hero-poster-image .hero-poster-label { left: 12px; right: 12px; bottom: 12px; max-width: calc(100% - 24px); padding: 9px 14px; font-size: 14px; }
   .hero-explainer-video { padding-block: 44px; }
   .statement-grid p, .section-heading > p, .rights-copy > p, .plugin-showcase-copy > p, .remote-grid p, .launch-card p, .reputation-heading p, .vst-screen-showcase-heading p, .newsletter-grid p, .final-cta p, .premium-site .skin-release-heading > p, .hero-video-caption { font-size: 16px; }
   .section-heading, .reputation-heading, .premium-site .skin-release-heading { margin-bottom: 28px; }
@@ -1435,6 +1428,6 @@ html:has(.vst-lightbox[open]) { overflow: hidden; }
   .blog-table-stacked [data-label]:not([data-label=""])::before { content: attr(data-label); content: attr(data-label) / ""; display: block; margin-bottom: 2px; color: var(--bm-marigold); font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .premium-site .premium-button-primary, .premium-site .skin-release a.skin-release-download, .hero-poster-play, .vst-screen-showcase-zoom .vst-screen-card { transition: none; }
-  .premium-site .premium-button-primary:hover, .premium-site .skin-release a.skin-release-download:hover, .hero-poster:hover .hero-poster-play, .vst-screen-showcase-zoom .vst-screen-card:hover { transform: none; }
+  .premium-site .premium-button-primary, .premium-site .skin-release a.skin-release-download, .hero-poster-image .hero-poster-img, .vst-screen-showcase-zoom .vst-screen-card { transition: none; }
+  .premium-site .premium-button-primary:hover, .premium-site .skin-release a.skin-release-download:hover, .hero-poster-image:hover .hero-poster-img, .vst-screen-showcase-zoom .vst-screen-card:hover { transform: none; }
 }
