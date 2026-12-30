@@ -7,6 +7,7 @@ async function startSmtpSink() {
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
     socket.setEncoding('utf8');
     socket.write('220 localhost test mail sink\r\n');
     let buffer = '';

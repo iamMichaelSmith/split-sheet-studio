@@ -50,7 +50,10 @@ async function availablePort() {
 
 async function startApp(overrides = {}) {
   const port = await availablePort();
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sss-release-test-'));
+  const directory = overrides.DATA_DIR
+    ? path.resolve(overrides.DATA_DIR)
+    : fs.mkdtempSync(path.join(os.tmpdir(), 'sss-release-test-'));
+  fs.mkdirSync(directory, { recursive: true });
   const baseUrl = `http://127.0.0.1:${port}`;
   const environment = testEnvironment({
     PORT: String(port),
@@ -65,10 +68,13 @@ async function startApp(overrides = {}) {
     child = spawn(process.execPath, [serverPath], { cwd: directory, env: environment, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     child.stdout.on('data', (chunk) => { output += chunk; });
     child.stderr.on('data', (chunk) => { output += chunk; });
+    child.stdout.on('error', () => {});
+    child.stderr.on('error', () => {});
     for (let attempt = 0; attempt < 80; attempt += 1) {
       if (child.exitCode !== null) throw new Error(`Isolated app exited: ${output}`);
       try {
         const response = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(1000) });
+        await response.arrayBuffer().catch(() => {});
         if (response.ok) return;
       } catch {}
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -82,7 +88,11 @@ async function startApp(overrides = {}) {
       child.kill();
       await ended;
     }
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
     child = undefined;
+    // Let fetch sockets observe the closed server before the test ends.
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
   await start();
   return { baseUrl, directory, environment, start, stop, getOutput: () => output };

@@ -16,16 +16,38 @@ const PDF_SECRET = "release-test-pdf-link-secret-never-production";
 const USE_POSTGRES = process.env.RELEASE_TEST_POSTGRES === "1";
 
 async function startRevisionApp(overrides = {}) {
-  const database = USE_POSTGRES ? await startTemporaryPostgres() : null;
+  const reuseDatabaseUrl = overrides.DATABASE_URL || null;
+  const database = USE_POSTGRES && !reuseDatabaseUrl ? await startTemporaryPostgres() : null;
   const app = await startApp({
     ...(database?.environment || {}),
     ...overrides
   });
-  app.databaseUrl = database?.environment?.DATABASE_URL || null;
+  app.databaseUrl = reuseDatabaseUrl || database?.environment?.DATABASE_URL || null;
+  app.database = database;
   const originalStop = app.stop.bind(app);
-  app.stop = async () => {
+  app.stop = async ({ keepDatabase = false } = {}) => {
     await originalStop();
-    if (database) await database.stop();
+    if (database && !keepDatabase) await database.stop();
+  };
+  app.restart = async (nextOverrides = {}) => {
+    const keptDatabase = database;
+    await app.stop({ keepDatabase: true });
+    const next = await startRevisionApp({
+      ...overrides,
+      ...nextOverrides,
+      DATA_DIR: app.directory,
+      DB_PATH: path.join(app.directory, "app.db"),
+      ...(app.databaseUrl ? { DATABASE_URL: app.databaseUrl, DB_PROVIDER: "postgres" } : {})
+    });
+    if (keptDatabase) {
+      const nextStop = next.stop.bind(next);
+      next.database = keptDatabase;
+      next.stop = async () => {
+        await nextStop({ keepDatabase: true });
+        await keptDatabase.stop();
+      };
+    }
+    return next;
   };
   return app;
 }
@@ -1461,7 +1483,7 @@ test("pre-release pending completion marks legacy signatures unverified and keep
     assert.equal(pdf.status, 200);
     const bytes = Buffer.from(await pdf.arrayBuffer());
     const text = extractPdfPlainText(bytes);
-    assert.match(text, /not independently verified|Legacy signature/i);
+    assert.match(text, /not independently verified|Earlier signature/i);
     assert.match(text, /bound to ownership terms captured at signing/i);
     const pdfHash = crypto.createHash("sha256").update(bytes).digest("hex");
 
@@ -1482,7 +1504,7 @@ test("pre-release pending completion marks legacy signatures unverified and keep
     const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
     const vaultHtml = await vault.text();
     assert.equal(vault.status, 200);
-    assert.match(vaultHtml, /Legacy signature evidence/i);
+    assert.match(vaultHtml, /Earlier signature/i);
     assert.match(vaultHtml, /not independently verified/i);
 
     const pdfAgain = await fetch(downloadUrl);
@@ -1863,3 +1885,501 @@ test("PDF text extract still finds the printed checksum when a compressed stream
   assert.match(text, /Record checksum/i);
   assert.ok(text.toLowerCase().includes(checksum), "checksum page must survive a compressed stream that ends with CR");
 });
+
+async function readSubmissionRecord(app, sheetId) {
+  if (USE_POSTGRES || app.databaseUrl) {
+    const { Client } = require("pg");
+    const client = new Client({ connectionString: app.databaseUrl });
+    await client.connect();
+    try {
+      const result = await client.query("SELECT status, payload_json FROM submissions WHERE id = $1", [sheetId]);
+      return { status: result.rows[0].status, payload: JSON.parse(result.rows[0].payload_json) };
+    } finally {
+      await client.end();
+    }
+  }
+  const Database = require("better-sqlite3");
+  const db = new Database(path.join(app.directory, "app.db"), { readonly: true });
+  const row = db.prepare("SELECT status, payload_json FROM submissions WHERE id = ?").get(sheetId);
+  db.close();
+  return { status: row.status, payload: JSON.parse(row.payload_json) };
+}
+
+async function waitUntil(predicate, { timeoutMs = 8000, label = "condition" } = {}) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  throw new Error(`Timed out waiting for ${label}`);
+}
+
+async function loginCookie(baseUrl, email, password) {
+  const webLogin = await fetch(`${baseUrl}/login`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: baseUrl },
+    body: new URLSearchParams({ email, password, next: "/account?tab=vault" }).toString()
+  });
+  await webLogin.arrayBuffer();
+  return (webLogin.headers.getSetCookie?.() || [])
+    .map((row) => row.split(";")[0])
+    .join("; ")
+    || String(webLogin.headers.get("set-cookie") || "").split(",").map((part) => part.split(";")[0].trim()).filter(Boolean).join("; ");
+}
+
+async function prepareInterruptedRevision(injectPoint, { midChain = false } = {}) {
+  const mail = await startSmtpSink();
+  const emails = [`a-${injectPoint}-restart@example.test`, `b-${injectPoint}-restart@example.test`];
+  const ownerEmail = `${injectPoint}-restart@example.test`;
+  let app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: "Interrupt-Restart-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    TEST_INJECT_ARCHIVE_FAILURE: injectPoint,
+    COMPLETION_OUTBOX_SWEEP: "false"
+  });
+  const token = await login(app.baseUrl, ownerEmail, "Interrupt-Restart-Password-123!");
+  const source = await createCompletedInStudio(app.baseUrl, token, `Restart ${injectPoint}`, emails);
+  let predecessor = source;
+  if (midChain) {
+    const midRes = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: `Restart ${injectPoint}`,
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: emails[0], writerShare: 55, publisherShare: 55, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+          { legalName: "B", role: "Writer", email: emails[1], writerShare: 45, publisherShare: 45, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+        ]
+      })
+    });
+    const midBody = await midRes.text();
+    assert.equal(midRes.status, 201, midBody.slice(0, 300));
+    predecessor = JSON.parse(midBody).splitSheet;
+  }
+  const revision = await createInviteRevision(app.baseUrl, token, predecessor.id, `Restart ${injectPoint}`, emails);
+  let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revision.id}`, {
+    headers: { authorization: `Bearer ${token}` }
+  })).json()).splitSheet;
+  await signInvite(app.baseUrl, current, emails[0], "A", { mailMessages: mail.messages });
+  current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revision.id}`, {
+    headers: { authorization: `Bearer ${token}` }
+  })).json()).splitSheet;
+  const first = await postInviteSign(app.baseUrl, current, emails[1], "B", mail.messages);
+  assert.equal(first.status, 500, first.body.slice(0, 300));
+  await (await fetch(`${app.baseUrl}/api/split-sheets/${source.id}`, {
+    headers: { authorization: `Bearer ${token}` }
+  })).json();
+  return { mail, app, token, source, predecessor, revision, emails, ownerEmail };
+}
+
+
+test("restart sweep converges interrupted archival without opening the new revision", async () => {
+  const ctx = await prepareInterruptedRevision("before-archive-first");
+  try {
+    const stuck = (await (await fetch(`${ctx.app.baseUrl}/api/split-sheets/${ctx.source.id}`, {
+      headers: { authorization: `Bearer ${ctx.token}` }
+    })).json()).splitSheet;
+    assert.equal(stuck.status, "completed", "predecessor stays completed until convergence");
+    ctx.app = await ctx.app.restart({
+      COMPLETION_OUTBOX_SWEEP: "true",
+      COMPLETION_OUTBOX_SWEEP_INTERVAL_MS: "250",
+      TEST_INJECT_ARCHIVE_FAILURE: ""
+    });
+    await waitUntil(async () => {
+      const source = await readSubmissionRecord(ctx.app, ctx.source.id);
+      return source.status === "archived" && Boolean(source.payload.pdfAccessRevokedAt);
+    }, { timeoutMs: 15000, label: "restart sweep archives predecessor" });
+    const list = await (await fetch(`${ctx.app.baseUrl}/api/split-sheets`, {
+      headers: { authorization: `Bearer ${ctx.token}` }
+    })).json();
+    const authoritative = (list.splitSheets || []).filter((row) => String(row.status).toLowerCase() === "completed");
+    assert.equal(authoritative.length, 1);
+    assert.equal(authoritative[0].id, ctx.revision.id);
+    await waitUntil(() => ctx.mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(ctx.revision.id) && /Completed Split Sheet|All Signatures Completed|Split Sheet Complete/i.test(decoded);
+    }).length === 1, { timeoutMs: 15000, label: "sweep sends the missing completion email once" });
+    const completionMails = ctx.mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(ctx.revision.id) && /Completed Split Sheet|All Signatures Completed|Split Sheet Complete/i.test(decoded);
+    });
+    assert.equal(completionMails.length, 1, "sweep must send the missing completion email once");
+  } finally {
+    await ctx.app.stop();
+    await ctx.mail.stop();
+  }
+});
+
+test("predecessor PDF access finishes a flagged interrupted revision without the sweep", async () => {
+  const ctx = await prepareInterruptedRevision("before-archive-first");
+  try {
+    const stuck = (await (await fetch(`${ctx.app.baseUrl}/api/split-sheets/${ctx.source.id}`, {
+      headers: { authorization: `Bearer ${ctx.token}` }
+    })).json()).splitSheet;
+    assert.equal(stuck.status, "completed");
+    ctx.app = await ctx.app.restart({
+      COMPLETION_OUTBOX_SWEEP: "false",
+      TEST_INJECT_ARCHIVE_FAILURE: ""
+    });
+    const before = await readSubmissionRecord(ctx.app, ctx.source.id);
+    assert.equal(before.status, "completed");
+    const token = mintV2Token(ctx.source.id, String(before.payload.pdfLinkEpoch || "1"));
+    const download = await fetch(`${ctx.app.baseUrl}/split-sheet/pdf/${ctx.source.id}?token=${encodeURIComponent(token)}`);
+    await download.arrayBuffer();
+    assert.ok([200, 403].includes(download.status), `predecessor link access returned ${download.status}`);
+    const after = await readSubmissionRecord(ctx.app, ctx.source.id);
+    assert.equal(after.status, "archived");
+    assert.ok(after.payload.pdfAccessRevokedAt);
+    await waitUntil(() => ctx.mail.messages.some((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(ctx.revision.id) && /Completed Split Sheet|All Signatures Completed/i.test(decoded);
+    }), { timeoutMs: 8000, label: "predecessor access sends the missing completion email" });
+  } finally {
+    await ctx.app.stop();
+    await ctx.mail.stop();
+  }
+});
+
+test("restart sweep finishes a multi-revision chain and a missing completion email", async () => {
+  const chain = await prepareInterruptedRevision("mid-chain", { midChain: true });
+  try {
+    chain.app = await chain.app.restart({
+      COMPLETION_OUTBOX_SWEEP: "true",
+      COMPLETION_OUTBOX_SWEEP_INTERVAL_MS: "250",
+      TEST_INJECT_ARCHIVE_FAILURE: ""
+    });
+    await waitUntil(async () => {
+      const source = await readSubmissionRecord(chain.app, chain.source.id);
+      const mid = await readSubmissionRecord(chain.app, chain.predecessor.id);
+      return source.status === "archived" && mid.status === "archived";
+    }, { timeoutMs: 15000, label: "restart sweep archives the revision chain" });
+  } finally {
+    await chain.app.stop();
+    await chain.mail.stop();
+  }
+
+  const missing = await prepareInterruptedRevision("after-archive-before-email");
+  try {
+    const before = missing.mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(missing.revision.id) && /Completed Split Sheet|All Signatures Completed/i.test(decoded);
+    });
+    assert.equal(before.length, 0, "injected failure must happen before the completion email");
+    missing.app = await missing.app.restart({
+      COMPLETION_OUTBOX_SWEEP: "true",
+      COMPLETION_OUTBOX_SWEEP_INTERVAL_MS: "250",
+      TEST_INJECT_ARCHIVE_FAILURE: ""
+    });
+    await waitUntil(() => missing.mail.messages.some((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(missing.revision.id) && /Completed Split Sheet|All Signatures Completed/i.test(decoded);
+    }), { label: "restart sweep sends the missing completion email" });
+    const after = missing.mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(missing.revision.id) && /Completed Split Sheet|All Signatures Completed/i.test(decoded);
+    });
+    assert.equal(after.length, 1);
+  } finally {
+    await missing.app.stop();
+    await missing.mail.stop();
+  }
+});
+
+test("completion sweep ignores historical completed revisions that were never flagged", async () => {
+  const mail = await startSmtpSink();
+  const emails = ["a-historical-sweep@example.test", "b-historical-sweep@example.test"];
+  let app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "historical-sweep@example.test",
+    OWNER_PASSWORD: "Historical-Sweep-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    COMPLETION_OUTBOX_SWEEP: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, "historical-sweep@example.test", "Historical-Sweep-Password-123!");
+    const source = await createCompletedInStudio(app.baseUrl, token, "Historical Sweep", emails);
+    const revisionRes = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Historical Sweep",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: emails[0], writerShare: 55, publisherShare: 55, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+          { legalName: "B", role: "Writer", email: emails[1], writerShare: 45, publisherShare: 45, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+        ]
+      })
+    });
+    const revisionBody = await revisionRes.text();
+    assert.equal(revisionRes.status, 201, revisionBody.slice(0, 300));
+    const revision = JSON.parse(revisionBody).splitSheet;
+    await mutateSubmissionPayload(app, source.id, (payload) => {
+      delete payload.pdfAccessRevokedAt;
+    });
+    await mutateSubmissionPayload(app, revision.id, (payload) => {
+      delete payload.completionOutbox;
+    });
+    const Database = USE_POSTGRES ? null : require("better-sqlite3");
+    if (!USE_POSTGRES) {
+      const db = new Database(path.join(app.directory, "app.db"));
+      db.prepare("UPDATE submissions SET status = ? WHERE id = ?").run("completed", source.id);
+      db.close();
+    } else {
+      const { Client } = require("pg");
+      const client = new Client({ connectionString: app.databaseUrl });
+      await client.connect();
+      await client.query("UPDATE submissions SET status = $1 WHERE id = $2", ["completed", source.id]);
+      await client.end();
+    }
+    app = await app.restart({
+      COMPLETION_OUTBOX_SWEEP: "true",
+      COMPLETION_OUTBOX_SWEEP_INTERVAL_MS: "200"
+    });
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const sourceAfter = await readSubmissionRecord(app, source.id);
+    assert.equal(sourceAfter.status, "completed", "unflagged historical predecessor must stay completed");
+    const mails = mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(revision.id) && /Completed Split Sheet|Split Sheet Complete/i.test(decoded);
+    });
+    assert.ok(mails.length >= 1, "the original completion email already sent before the flag was stripped");
+    const afterCount = mails.length;
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const later = mail.messages.filter((row) => {
+      const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      return decoded.includes(revision.id) && /Completed Split Sheet|Split Sheet Complete/i.test(decoded);
+    });
+    assert.equal(later.length, afterCount, "sweep must not resend completion mail for unflagged historical sheets");
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("completed sheets from main stay unmarked in storage, show vault evidence, and keep issued PDF bytes", async () => {
+  const {
+    startMainApp,
+    login: loginMain,
+    createSheet,
+    signInviteMain,
+    webLoginCookie,
+    SIGNATURE_PNG: MAIN_PNG
+  } = require("./helpers/main-legacy-fixtures.cjs");
+  const mail = await startSmtpSink();
+  const ownerEmail = "legacy-main@example.test";
+  const password = "Legacy-Main-Password-123!";
+  const database = USE_POSTGRES ? await startTemporaryPostgres() : null;
+  const mainApp = await startMainApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    PDF_LINK_SECRET: PDF_SECRET
+  });
+  let completedId = null;
+  let issuedBytes = null;
+  let chainRootId = null;
+  let chainTipId = null;
+  let chainTipIssuedBytes = null;
+  let pendingChangedId = null;
+  try {
+    const token = await loginMain(mainApp.baseUrl, ownerEmail, password);
+    const completed = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Main Completed Legacy",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        { legalName: "A", role: "Producer", email: "legacy-a@example.test", writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: MAIN_PNG },
+        { legalName: "B", role: "Writer", email: "legacy-b@example.test", writerShare: 50, publisherShare: 50, typedSignatureName: "B", signatureData: MAIN_PNG }
+      ]
+    });
+    completedId = completed.id;
+    const pdfPath = path.join(mainApp.directory, "pdfs", `split-sheet-${completed.id}-final.pdf`);
+    assert.ok(fs.existsSync(pdfPath), "main must issue a final PDF");
+    issuedBytes = fs.readFileSync(pdfPath);
+
+    const root = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Main Chain Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        { legalName: "A", role: "Producer", email: "chain-a@example.test", writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: MAIN_PNG },
+        { legalName: "B", role: "Writer", email: "chain-b@example.test", writerShare: 50, publisherShare: 50, typedSignatureName: "B", signatureData: MAIN_PNG }
+      ]
+    });
+    chainRootId = root.id;
+    const revised = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Main Chain Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      revisionOfId: root.id,
+      contributors: [
+        { legalName: "A", role: "Producer", email: "chain-a@example.test", writerShare: 60, publisherShare: 60, typedSignatureName: "A", signatureData: MAIN_PNG },
+        { legalName: "B", role: "Writer", email: "chain-b@example.test", writerShare: 40, publisherShare: 40, typedSignatureName: "B", signatureData: MAIN_PNG }
+      ]
+    });
+    chainTipId = revised.id;
+    const chainTipPdf = path.join(mainApp.directory, "pdfs", `split-sheet-${revised.id}-final.pdf`);
+    assert.ok(fs.existsSync(chainTipPdf), "main must issue the revision-chain final PDF");
+    chainTipIssuedBytes = fs.readFileSync(chainTipPdf);
+
+    const pending = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Main Ownership Changed",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      contributors: [
+        { legalName: "A", role: "Producer", email: ownerEmail, writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: MAIN_PNG },
+        { legalName: "B", role: "Writer", email: "changed-b@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    });
+    pendingChangedId = pending.id;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const pendingDetail = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${pending.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    const mainCookie = await webLoginCookie(mainApp.baseUrl, ownerEmail, password);
+    await signInviteMain(mainApp.baseUrl, pendingDetail, ownerEmail, "A", mail.messages, mainCookie);
+    await mutateSubmissionPayload({ directory: mainApp.directory, databaseUrl: database?.environment?.DATABASE_URL || null }, pending.id, (payload) => {
+      payload.contributors[0].writerShare = 40;
+      payload.contributors[0].publisherShare = 40;
+      payload.contributors[1].writerShare = 60;
+      payload.contributors[1].publisherShare = 60;
+    });
+  } finally {
+    await mainApp.stop();
+  }
+
+  const app = await startRevisionApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    DATA_DIR: mainApp.directory,
+    DB_PATH: path.join(mainApp.directory, "app.db"),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET
+  });
+  try {
+    const token = await login(app.baseUrl, ownerEmail, password);
+    const detail = (await (await fetch(`${app.baseUrl}/api/split-sheets/${completedId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(detail.status, "completed");
+    for (const contributor of detail.payload.contributors) {
+      assert.ok(contributor.signedAt);
+      assert.equal(String(contributor.signedAgreementChecksum || ""), "");
+      assert.equal(Boolean(contributor.signedIdentityRecord?.serverMigrated), false, "completed legacy rows must not be rewritten on read");
+    }
+    const cookie = await loginCookie(app.baseUrl, ownerEmail, password);
+    const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    const vaultHtml = await vault.text();
+    assert.equal(vault.status, 200);
+    assert.match(vaultHtml, /Earlier signature/i);
+    assert.match(vaultHtml, /not independently verified/i);
+
+    const storedPath = path.join(app.directory, "pdfs", `split-sheet-${completedId}-final.pdf`);
+    assert.equal(
+      crypto.createHash("sha256").update(fs.readFileSync(storedPath)).digest("hex"),
+      crypto.createHash("sha256").update(issuedBytes).digest("hex"),
+      "issued PDF bytes must stay unchanged after upgrade"
+    );
+
+    fs.unlinkSync(storedPath);
+    let downloadUrl = null;
+    for (const message of mail.messages) {
+      const decoded = String(message.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const match = decoded.match(new RegExp(`/split-sheet/pdf/${completedId}\\?token=([^\\s"'<>]+)`));
+      if (match) {
+        downloadUrl = `${app.baseUrl}/split-sheet/pdf/${completedId}?token=${match[1]}`;
+        break;
+      }
+    }
+    if (!downloadUrl) {
+      const legacyToken = crypto.createHmac("sha256", PDF_SECRET).update(`${completedId}`).digest("hex");
+      downloadUrl = `${app.baseUrl}/split-sheet/pdf/${completedId}?token=${encodeURIComponent(legacyToken)}`;
+    }
+    const regenerated = await fetch(downloadUrl);
+    assert.equal(regenerated.status, 200, "missing issued PDF must regenerate after upgrade");
+    const regenText = extractPdfPlainText(Buffer.from(await regenerated.arrayBuffer()));
+    assert.match(regenText, /not independently verified|Earlier signature/i);
+
+    assert.match(vaultHtml, /Main Chain Root/);
+    const tip = (await (await fetch(`${app.baseUrl}/api/split-sheets/${chainTipId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(tip.status, "completed");
+    assert.equal(String(tip.payload.contributors[0].signedAgreementChecksum || ""), "");
+    assert.equal(Boolean(tip.payload.contributors[0].signedIdentityRecord?.serverMigrated), false);
+    const chainStored = path.join(app.directory, "pdfs", `split-sheet-${chainTipId}-final.pdf`);
+    assert.equal(
+      crypto.createHash("sha256").update(fs.readFileSync(chainStored)).digest("hex"),
+      crypto.createHash("sha256").update(chainTipIssuedBytes).digest("hex"),
+      "revision-chain issued PDF bytes must stay unchanged after upgrade"
+    );
+    fs.unlinkSync(chainStored);
+    let chainDownload = null;
+    for (const message of mail.messages) {
+      const decoded = String(message.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+      const match = decoded.match(new RegExp(`/split-sheet/pdf/${chainTipId}\\?token=([^\\s"'<>]+)`));
+      if (match) {
+        chainDownload = `${app.baseUrl}/split-sheet/pdf/${chainTipId}?token=${match[1]}`;
+        break;
+      }
+    }
+    assert.ok(chainDownload, "main completion mail must include the revision-chain PDF link");
+    const chainRegen = await fetch(chainDownload);
+    assert.equal(chainRegen.status, 200, "missing chain PDF must regenerate after upgrade");
+    const chainText = extractPdfPlainText(Buffer.from(await chainRegen.arrayBuffer()));
+    assert.match(chainText, /not independently verified|Earlier signature/i);
+
+    // Ownership changed after an earlier signature, still pending on main.
+    const pending = (await (await fetch(`${app.baseUrl}/api/split-sheets/${pendingChangedId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(pending.status, "pending-signatures");
+    assert.ok(pending.payload.contributors.some((row) => row.signedAt && !row.signedAgreementChecksum));
+    assert.equal(Number(pending.payload.contributors[0].writerShare), 40);
+    assert.match(vaultHtml, /Main Ownership Changed/);
+    await signInvite(app.baseUrl, pending, "changed-b@example.test", "B", { mailMessages: mail.messages });
+    const finished = (await (await fetch(`${app.baseUrl}/api/split-sheets/${pendingChangedId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(finished.status, "completed");
+    const changedSigner = finished.payload.contributors.find((row) => row.email === ownerEmail);
+    assert.ok(changedSigner?.signedAt);
+    assert.equal(String(changedSigner.signedAgreementChecksum || ""), "");
+    const changedPdf = path.join(app.directory, "pdfs", `split-sheet-${pendingChangedId}-final.pdf`);
+    assert.ok(fs.existsSync(changedPdf), "completion after the upgrade must issue a final PDF");
+    const changedText = extractPdfPlainText(fs.readFileSync(changedPdf));
+    assert.match(changedText, /not independently verified|Earlier signature/i);
+    const vaultAfter = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    const vaultAfterHtml = await vaultAfter.text();
+    assert.match(vaultAfterHtml, /Earlier signature/i);
+    assert.match(vaultAfterHtml, /Main Ownership Changed/);
+  } finally {
+    await app.stop();
+    if (database) await database.stop();
+    await mail.stop();
+  }
+});
+

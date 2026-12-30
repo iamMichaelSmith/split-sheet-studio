@@ -94,7 +94,8 @@ const {
   AGREEMENT_BINDING_VERSION,
   isLegacyAgreementBinding,
   legacySignatureEvidenceLabel,
-  isServerLegacyMigratedSignature
+  isServerLegacyMigratedSignature,
+  isDisplayLegacyUnverifiedSignature
 } = require("./services/agreement-integrity");
 const { validateSignatureImage } = require("./services/signature-image");
 const {
@@ -1520,7 +1521,7 @@ function drawDetailRow(pdf, label, value, x, y, width) {
   pdf.fillColor("#111111").fontSize(9).text(safeText(value), x, y + 10, { width });
 }
 
-function drawContributorDetailSection(pdf, contributor, index, rightsScope = "composition") {
+function drawContributorDetailSection(pdf, contributor, index, rightsScope = "composition", payload = {}) {
   ensurePdfSpace(pdf, 470);
   const left = pdf.page.margins.left;
   const width = pdf.page.width - pdf.page.margins.left - pdf.page.margins.right;
@@ -1599,7 +1600,7 @@ function drawContributorDetailSection(pdf, contributor, index, rightsScope = "co
   drawDetailRow(pdf, "Signed At", formatIsoLabel(contributor.signedAt), left + 330, signatureTop + 132, 180);
   drawDetailRow(pdf, "Email Confirmation", contributor.email, left + 330, signatureTop + 172, 180);
   drawDetailRow(pdf, "Agreement Confirmed", formatIsoLabel(contributor.agreementAcceptedAt), left + 16, signatureTop + 194, 250);
-  const legacyEvidence = legacySignatureEvidenceLabel(contributor);
+  const legacyEvidence = legacySignatureEvidenceLabel(contributor, payload);
   if (legacyEvidence) {
     pdf.fillColor("#7a3b00").fontSize(7.5).text(legacyEvidence, left + 16, signatureTop + 230, {
       width: width - 32
@@ -1792,7 +1793,7 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
       headerOptions
     );
     drawSectionHeading(pdf, "Contributor Details");
-    drawContributorDetailSection(pdf, contributor, index, payload.rightsScope);
+    drawContributorDetailSection(pdf, contributor, index, payload.rightsScope, payload);
   });
 
   nextPage();
@@ -1805,7 +1806,7 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
   drawAgreementLanguage(pdf, payload);
 
   drawSectionHeading(pdf, "Execution Audit");
-  const legacyCount = (payload.contributors || []).filter((row) => isServerLegacyMigratedSignature(row)).length;
+  const legacyCount = (payload.contributors || []).filter((row) => isDisplayLegacyUnverifiedSignature(row, payload)).length;
   drawKeyValueGrid(pdf, [
     { label: "All parties confirmed", value: payload.allPartiesAgree ? "Yes" : "No" },
     { label: "Completed at", value: formatIsoLabel(payload.completedAt) },
@@ -1816,7 +1817,7 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
     ...(legacyCount
       ? [{
         label: "Legacy signatures",
-        value: `${legacyCount} retained from pre-binding records — historical terms at signing were not captured and are not independently verified`
+        value: `${legacyCount} collected before ownership terms were recorded at signing. Those historical terms are not independently verified.`
       }]
       : [])
   ]);
@@ -2014,6 +2015,17 @@ async function initializeRuntime() {
       runAutomaticSignerRemindersWithLock().catch((error) => console.error("Initial signer reminder run failed:", error.message || error));
     }, 5000).unref();
     console.log(`Automatic signer reminders enabled (${signerReminderAfterHours}h threshold)`);
+  }
+  if (completionSweepEnabled()) {
+    const intervalMs = Math.max(200, Number(process.env.COMPLETION_OUTBOX_SWEEP_INTERVAL_MS || 15000));
+    const timer = setInterval(() => {
+      sweepFlaggedCompletionOutbox().catch((error) => console.error("Completion outbox sweep failed:", error.message || error));
+    }, intervalMs);
+    timer.unref();
+    setTimeout(() => {
+      sweepFlaggedCompletionOutbox().catch((error) => console.error("Initial completion outbox sweep failed:", error.message || error));
+    }, 250).unref();
+    console.log(`Completion outbox sweep enabled (${intervalMs}ms)`);
   }
 }
 
@@ -2866,6 +2878,9 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   if (auditType === "completion-email-sent" && prior?.ok) {
     await saveSubmissionRow(doc);
     await reconcileRevisionArchival(doc);
+    if (doc.payload?.completionOutbox && !(await predecessorsNeedArchival(doc))) {
+      await markCompletionOutboxProgress(doc, { done: true });
+    }
     return { emailResult: prior, recipients, skippedDuplicate: true };
   }
 
@@ -2897,22 +2912,142 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   return { emailResult, recipients };
 }
 
+const COMPLETION_OUTBOX_MAX_ATTEMPTS = Math.max(1, Number(process.env.COMPLETION_OUTBOX_MAX_ATTEMPTS || 8));
+const completionOutboxLocks = new Map();
+
+function completionSweepEnabled() {
+  const raw = String(process.env.COMPLETION_OUTBOX_SWEEP || "").trim().toLowerCase();
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  return String(process.env.NODE_ENV || "") !== "test";
+}
+
+function flagCompletionOutbox(doc) {
+  if (!doc || doc.type !== "split-sheet") return doc;
+  doc.payload = doc.payload || {};
+  const prior = doc.payload.completionOutbox && typeof doc.payload.completionOutbox === "object"
+    ? doc.payload.completionOutbox
+    : {};
+  doc.payload.completionOutbox = {
+    flaggedAt: prior.flaggedAt || nowIso(),
+    attempts: Number(prior.attempts || 0),
+    done: prior.done === true
+  };
+  return doc;
+}
+
+async function withCompletionOutboxLock(docId, work) {
+  const key = String(docId || "");
+  const previous = completionOutboxLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  completionOutboxLocks.set(key, previous.then(() => current, () => current));
+  await previous.catch(() => {});
+  try {
+    return await work();
+  } finally {
+    release();
+    if (completionOutboxLocks.get(key) === current) completionOutboxLocks.delete(key);
+  }
+}
+
+async function predecessorsNeedArchival(doc) {
+  const startId = String(doc?.payload?.revisionOfId || "").trim();
+  if (!startId) return false;
+  let currentId = startId;
+  const seen = new Set();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const previous = await loadSubmission(currentId);
+    if (!previous || previous.type !== "split-sheet") break;
+    if (String(previous.status || "").toLowerCase() !== "archived") return true;
+    if (!previous.payload?.pdfAccessRevokedAt) return true;
+    currentId = String(previous.payload?.revisionOfId || "").trim();
+  }
+  return false;
+}
+
+async function markCompletionOutboxProgress(doc, { done = false, incrementAttempt = false } = {}) {
+  const latest = await loadSubmission(doc.id);
+  if (!latest) return doc;
+  latest.payload = latest.payload || {};
+  if (!latest.payload.completionOutbox) return latest;
+  if (incrementAttempt) {
+    latest.payload.completionOutbox.attempts = Number(latest.payload.completionOutbox.attempts || 0) + 1;
+  }
+  if (done) latest.payload.completionOutbox.done = true;
+  latest.updatedAt = nowIso();
+  await saveSubmissionRow(latest);
+  return latest;
+}
+
 async function recoverInterruptedRevisionCompletion(doc, emailMeta = {}) {
   if (!doc || doc.type !== "split-sheet") return { doc, emailResult: null };
   if (String(doc.status || "").toLowerCase() !== "completed") {
     return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
   }
-  await reconcileRevisionArchival(doc);
-  let latest = await loadSubmission(doc.id) || doc;
-  let emailResult = latest.payload?.completionEmailDelivery || null;
-  if (!emailResult?.ok) {
-    ({ emailResult } = await sendCompletedSplitSheetPacket(latest, {
-      title: emailMeta.title || "Split Sheet Completed",
-      subjectPrefix: emailMeta.subjectPrefix || "Completed Split Sheet"
-    }));
-    latest = await loadSubmission(latest.id) || latest;
+  return withCompletionOutboxLock(doc.id, async () => {
+    await reconcileRevisionArchival(doc);
+    let latest = await loadSubmission(doc.id) || doc;
+    let emailResult = latest.payload?.completionEmailDelivery || null;
+    if (!emailResult?.ok) {
+      ({ emailResult } = await sendCompletedSplitSheetPacket(latest, {
+        title: emailMeta.title || "Split Sheet Completed",
+        subjectPrefix: emailMeta.subjectPrefix || "Completed Split Sheet"
+      }));
+      latest = await loadSubmission(latest.id) || latest;
+    }
+    const needsArchive = await predecessorsNeedArchival(latest);
+    if (latest.payload?.completionOutbox && emailResult?.ok && !needsArchive) {
+      latest = await markCompletionOutboxProgress(latest, { done: true });
+    }
+    return { doc: latest, emailResult };
+  });
+}
+
+let completionSweepRunning = false;
+async function sweepFlaggedCompletionOutbox() {
+  if (!completionSweepEnabled() || completionSweepRunning) return { swept: 0 };
+  completionSweepRunning = true;
+  let swept = 0;
+  try {
+    const docs = await submissionStore.listSubmissions({ type: "split-sheet" });
+    for (const doc of docs) {
+      const outbox = doc?.payload?.completionOutbox;
+      if (!outbox || outbox.done === true) continue;
+      if (String(doc.status || "").toLowerCase() !== "completed") continue;
+      if (Number(outbox.attempts || 0) >= COMPLETION_OUTBOX_MAX_ATTEMPTS) continue;
+      try {
+        await markCompletionOutboxProgress(doc, { incrementAttempt: true });
+        await recoverInterruptedRevisionCompletion(doc);
+        swept += 1;
+      } catch (error) {
+        if (error?.code !== "INJECTED_ARCHIVE_FAILURE") {
+          console.error(JSON.stringify({
+            event: "completion_outbox_sweep_failed",
+            docId: doc.id,
+            code: error.code || "exception",
+            message: error.message || String(error)
+          }));
+        }
+      }
+    }
+  } finally {
+    completionSweepRunning = false;
   }
-  return { doc: latest, emailResult };
+  return { swept };
+}
+
+async function reconcileCompletedSuccessorForPredecessor(doc) {
+  const successorId = String(doc?.payload?.activeRevisionId || "").trim();
+  if (!successorId) return doc;
+  const successor = await loadSubmission(successorId);
+  if (!successor || String(successor.status || "").toLowerCase() !== "completed") return doc;
+  if (!successor.payload?.completionOutbox) return doc;
+  await recoverInterruptedRevisionCompletion(successor);
+  return (await loadSubmission(doc.id)) || doc;
 }
 
 function refreshSignerToken(contributor) {
@@ -3328,6 +3463,7 @@ async function createSplitSheetSubmission(input, req) {
     });
   }
   payload.usageChargedAt = await launchStore.reserve(req.apiUser,documentId,usage.window,usage.limit);
+  if (!collectByInvite) flagCompletionOutbox({ type: "split-sheet", payload });
   let saved;
   try {
     if (revisionSource) {
@@ -3455,6 +3591,7 @@ async function createSplitSheetSubmission(input, req) {
           replacement.payload.completedAt = replacement.payload.completedAt || nowIso();
           replacement.payload.agreementTermsChecksum = agreementTermsChecksum(replacement.payload);
           ensurePdfAccessToken(replacement);
+          flagCompletionOutbox(replacement);
           await tx.saveSubmission(replacement);
         }
         return replacement;
@@ -3550,6 +3687,7 @@ async function createSplitSheetSubmission(input, req) {
     stampAgreementBinding(saved.payload);
     saved.payload.agreementTermsChecksum = agreementTermsChecksum(saved.payload);
     ensurePdfAccessToken(saved);
+    flagCompletionOutbox(saved);
     saved.updatedAt = nowIso();
     await saveSubmissionRow(saved);
     // Archive superseded sources at completion time, before PDF/email side effects.
@@ -3557,7 +3695,7 @@ async function createSplitSheetSubmission(input, req) {
     // record checksum matches the stored auditChecksum.
     await archiveSupersededSourceIfRevisionComplete(saved);
     await saveApprovedCollaboratorsFromCompletedSplit(saved);
-    ({ emailResult } = await sendCompletedSplitSheetPacket(saved, {
+    ({ emailResult } = await recoverInterruptedRevisionCompletion(saved, {
       title: "Split Sheet Completed",
       subjectPrefix: "Split Sheet Complete"
     }));
@@ -4806,6 +4944,13 @@ app.get("/account", requireWebAuth, async (req, res) => {
   const usage = await usageSummaryForUser(req.webUser);
   const splitSheets = await listUserSplitSheets(req.webUser);
   for (const doc of splitSheets) {
+    if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.completionOutbox && doc.payload.completionOutbox.done !== true) {
+      await recoverInterruptedRevisionCompletion(doc).catch((error) => {
+        if (error?.code !== "INJECTED_ARCHIVE_FAILURE") {
+          console.error(JSON.stringify({ event: "vault_completion_reconcile_failed", docId: doc.id, message: error.message || String(error) }));
+        }
+      });
+    }
     if (canAccessSplitSheet(doc, req.webUser) && (doc.status === "completed" || doc.status === "pending-signatures")) {
       const had = Boolean(doc.payload?.revisionToken);
       ensureRevisionToken(doc);
@@ -4826,6 +4971,7 @@ app.get("/account", requireWebAuth, async (req, res) => {
     usage,
     splitSheets: accountTab === "vault" ? splitSheets : splitSheets.slice(0, 10),
     canManageSplitSheet: (doc) => canAccessSplitSheet(doc, req.webUser),
+    isLegacyUnverifiedSignature: isDisplayLegacyUnverifiedSignature,
     revisionPathFor: (doc) => (doc?.payload?.revisionToken
       ? `/split-sheet/revise/${encodeURIComponent(doc.id)}/${encodeURIComponent(doc.payload.revisionToken)}`
       : null),
@@ -5825,6 +5971,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       doc.payload.completedAt = nowIso();
       doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
       ensurePdfAccessToken(doc);
+      flagCompletionOutbox(doc);
       appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: contributors.length });
     }
     return { signer: currentSigner, everyoneSigned, finalizedNow };
@@ -6261,6 +6408,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
       doc.payload.sessionSignTokenExpiresAt = nowIso();
       ensurePdfAccessToken(doc);
+      flagCompletionOutbox(doc);
       appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: contributors.length, via: "qr" });
     }
     return { signer: currentSigner, everyoneSigned, finalizedNow, slotIndex: signerIndex };
@@ -6495,6 +6643,11 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
       if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
     }
     docJson = await loadSubmission(docJson.id) || docJson;
+  }
+  try {
+    docJson = await reconcileCompletedSuccessorForPredecessor(docJson);
+  } catch (error) {
+    if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
   }
   const inline = wantsInlinePdf(req);
   res.setHeader("Cache-Control", "private, no-store");

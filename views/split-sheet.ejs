@@ -396,7 +396,7 @@ function wirePad(canvasId,inputId,clearId){
     if (input) input.value = '';
     return;
   }
-  const resize=()=>{if(!canvas.offsetWidth) return; const saved=input.value; const ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=canvas.offsetWidth*ratio;canvas.height=canvas.offsetHeight*ratio;canvas.getContext('2d').scale(ratio,ratio); if(saved && pads.get(inputId)) pads.get(inputId).fromDataURL(saved).catch(()=>{});};
+  const resize=()=>{if(!canvas.offsetWidth) return; const existing=pads.get(inputId); const saved=(existing && !existing.isEmpty()) ? existing.toDataURL() : input.value; const ratio=Math.max(window.devicePixelRatio||1,1);canvas.width=canvas.offsetWidth*ratio;canvas.height=canvas.offsetHeight*ratio;canvas.getContext('2d').scale(ratio,ratio); if(saved && pads.get(inputId)) pads.get(inputId).fromDataURL(saved).catch(()=>{});};
   resize();window.addEventListener('resize',resize);
   const pad=new SignaturePad(canvas,{backgroundColor:'rgb(255,255,255)'});
   pads.set(inputId, pad);
@@ -409,6 +409,7 @@ function wirePad(canvasId,inputId,clearId){
   canvas.addEventListener('mouseup',sync);
   canvas.addEventListener('touchend',sync);
   canvas.addEventListener('pointerup',sync);
+  pad.addEventListener('endStroke', sync);
   const btn=document.getElementById(clearId); if(btn) btn.addEventListener('click',()=>{pad.clear();sync();});
   sync();
 }

@@ -95,7 +95,7 @@ test("server migration marks legacy signatures unverified without inventing a ve
   assert.equal(String(legacy.signedAgreementChecksum || ""), "");
   assert.equal(isServerLegacyMigratedSignature(legacy), true);
   assert.equal(legacy.signedIdentityRecord.historicalTermsUnverified, true);
-  assert.match(legacySignatureEvidenceLabel(legacy), /not independently verified/i);
+  assert.match(legacySignatureEvidenceLabel(legacy, payload), /not independently verified/i);
   assert.equal(signatureMatchesAgreement(legacy, payload), true);
   assert.ok(payload.auditTrail.some((event) => event.type === "legacy-signature-marked-unverified"));
 });

@@ -20,9 +20,16 @@ const BUILD_COMMIT = process.env.APP_BUILD_COMMIT
   || require("node:child_process").execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
 
 const PDF_SECRET = "release-test-pdf-link-secret-never-production";
-const ROUND4_ARTIFACT_DIR = "/opt/cursor/artifacts/browser-signing-round4";
 
 const SIGNATURE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
+
+function browserArtifactDir(label = "browser-signing") {
+  const root = String(process.env.BROWSER_TEST_ARTIFACT_DIR || "").trim()
+    || path.join(os.tmpdir(), "split-sheet-browser-signing");
+  const dir = path.join(root, label);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
 
 function decodeMail(raw) {
   return String(raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
@@ -167,54 +174,96 @@ async function drawSignature(page, canvasLocatorOrSelector = "canvas") {
     ? page.locator(canvasLocatorOrSelector).first()
     : canvasLocatorOrSelector;
   await canvas.waitFor({ state: "visible" });
+  await canvas.scrollIntoViewIfNeeded();
   const box = await canvas.boundingBox();
   assert.ok(box, "signature canvas missing");
-  await page.mouse.move(box.x + 18, box.y + box.height / 2);
+  // SignaturePad throttles pointer moves to 16ms. Playwright can deliver a
+  // stepped drag inside one throttle window; WebKit then keeps only the first
+  // dot. Space the moves so the pad records a real stroke.
+  const points = [
+    { x: box.x + 18, y: box.y + box.height / 2 },
+    { x: box.x + Math.max(48, box.width * 0.35), y: box.y + 28 },
+    { x: box.x + Math.max(72, box.width * 0.62), y: box.y + box.height - 32 },
+    { x: box.x + Math.min(box.width - 24, Math.max(96, box.width * 0.8)), y: box.y + 36 }
+  ];
+  await page.mouse.move(points[0].x, points[0].y);
   await page.mouse.down();
-  await page.mouse.move(box.x + Math.max(60, box.width - 24), box.y + 20, { steps: 8 });
-  await page.mouse.move(box.x + 36, box.y + box.height - 18, { steps: 6 });
+  for (const point of points.slice(1)) {
+    await page.mouse.move(point.x, point.y, { steps: 3 });
+    await page.waitForTimeout(24);
+  }
   await page.mouse.up();
+  await page.waitForTimeout(40);
 }
 
-async function drawSignaturePreferTouch(page, canvasLocatorOrSelector = "canvas") {
+async function canvasInkCount(page, canvasLocatorOrSelector = "canvas") {
+  const canvas = typeof canvasLocatorOrSelector === "string"
+    ? page.locator(canvasLocatorOrSelector).first()
+    : canvasLocatorOrSelector;
+  return canvas.evaluate((el) => {
+    const ctx = el.getContext("2d");
+    const data = ctx.getImageData(0, 0, el.width, el.height).data;
+    let painted = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 20 && data[i] < 80 && data[i + 1] < 80 && data[i + 2] < 80) painted += 1;
+    }
+    return painted;
+  });
+}
+
+async function assertDrawnSignature(page, canvasLocatorOrSelector = "#sig") {
+  const painted = await canvasInkCount(page, canvasLocatorOrSelector);
+  assert.ok(painted > 20, `signature pad must record drawn ink, painted pixels=${painted}`);
+  const field = page.locator("#signatureData");
+  if (await field.count()) {
+    const value = await field.inputValue();
+    assert.match(value, /^data:image\//, "signatureData must be filled from the pad before submit");
+  }
+}
+
+async function drawSignatureWithChromiumTouch(page, canvasLocatorOrSelector = "canvas") {
   const canvas = typeof canvasLocatorOrSelector === "string"
     ? page.locator(canvasLocatorOrSelector).first()
     : canvasLocatorOrSelector;
   await canvas.waitFor({ state: "visible" });
+  await canvas.scrollIntoViewIfNeeded();
   const box = await canvas.boundingBox();
   assert.ok(box, "signature canvas missing");
-  // iPhone / hasTouch profiles: drag with touchscreen when available, then always
-  // finish with a mouse stroke so SignaturePad records ink across engines.
-  if (page.touchscreen) {
-    try {
-      const y = box.y + box.height / 2;
-      await page.touchscreen.tap(box.x + 18, y);
-      await page.evaluate(({ x1, y1, x2, y2 }) => {
-        const el = document.querySelector("canvas");
-        if (!el) return;
-        const fire = (type, x, y) => {
-          el.dispatchEvent(new TouchEvent(type, {
-            bubbles: true,
-            cancelable: true,
-            touches: type === "touchend" ? [] : [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })],
-            changedTouches: [new Touch({ identifier: 1, target: el, clientX: x, clientY: y })]
-          }));
-        };
-        fire("touchstart", x1, y1);
-        fire("touchmove", x2, y2);
-        fire("touchend", x2, y2);
-      }, { x1: box.x + 20, y1: box.y + box.height / 2, x2: box.x + box.width - 24, y2: box.y + 24 }).catch(() => {});
-    } catch {
-      /* fall through */
+  const client = await page.context().newCDPSession(page);
+  const points = [
+    { x: box.x + 18, y: box.y + box.height / 2 },
+    { x: box.x + Math.max(60, box.width - 24), y: box.y + 20 },
+    { x: box.x + 36, y: box.y + box.height - 18 }
+  ];
+  try {
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x: points[0].x, y: points[0].y, id: 1 }]
+    });
+    for (const point of points.slice(1)) {
+      await page.waitForTimeout(24);
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: point.x, y: point.y, id: 1 }]
+      });
     }
+    await page.waitForTimeout(24);
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  } finally {
+    await client.detach().catch(() => {});
   }
-  await drawSignature(page, canvas);
-  // Ensure the hidden field mirrors the pad (WebKit/iPhone profiles can miss pointer sync).
-  await page.evaluate((png) => {
-    const input = document.getElementById("signatureData");
-    if (!input) return;
-    if (!String(input.value || "").startsWith("data:image")) input.value = png;
-  }, SIGNATURE_PNG);
+}
+
+async function drawSignaturePreferTouch(page, canvasLocatorOrSelector = "canvas") {
+  const browserName = page.context().browser()?.browserType()?.name() || "";
+  if (browserName === "chromium") {
+    await drawSignatureWithChromiumTouch(page, canvasLocatorOrSelector);
+  } else {
+    // Playwright WebKit/Firefox have no touch-drag API. Pointer strokes are used
+    // and the pad must still record ink; this is not labelled as touch drawing.
+    await drawSignature(page, canvasLocatorOrSelector);
+  }
+  await assertDrawnSignature(page, canvasLocatorOrSelector);
 }
 
 async function fillInviteSignForm(page, { legalName, role = "Writer" }, { preferTouch = false } = {}) {
@@ -237,7 +286,10 @@ async function fillInviteSignForm(page, { legalName, role = "Writer" }, { prefer
   if (await agree.count()) await agree.check();
   await page.fill('input[name="typedSignatureName"]', legalName);
   if (preferTouch) await drawSignaturePreferTouch(page);
-  else await drawSignature(page);
+  else {
+    await drawSignature(page);
+    await assertDrawnSignature(page);
+  }
 }
 
 async function fillQrSignForm(page, { legalName, role, email }, { preferTouch = false } = {}) {
@@ -253,7 +305,10 @@ async function fillQrSignForm(page, { legalName, role, email }, { preferTouch = 
   if (await agree.count()) await agree.check();
   await page.fill('input[name="typedSignatureName"]', legalName);
   if (preferTouch) await drawSignaturePreferTouch(page);
-  else await drawSignature(page);
+  else {
+    await drawSignature(page);
+    await assertDrawnSignature(page);
+  }
 }
 
 async function completeQrSlotSign(page, values, options) {
@@ -322,76 +377,14 @@ async function fillContributorBasics(card, values) {
 
 async function completeInviteSign(page, { legalName, role = "Writer" }, formOptions) {
   await fillInviteSignForm(page, { legalName, role }, formOptions);
-  // WebKit iPhone profiles often leave SignaturePad empty after synthetic strokes.
-  // Keep a real form submit, but force a non-empty pad + signatureData beforehand.
-  await page.evaluate((png) => {
-    const input = document.getElementById("signatureData");
-    const form = document.getElementById("signerForm");
-    const canvas = document.getElementById("sig");
-    if (input) input.value = png;
-    if (canvas && canvas.getContext) {
-      const ctx = canvas.getContext("2d");
-      ctx.strokeStyle = "#111";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(8, canvas.height / 2);
-      ctx.lineTo(canvas.width - 8, canvas.height / 2);
-      ctx.stroke();
-      if (input) input.value = canvas.toDataURL();
-    }
-    for (const [name, value] of [
-      ["proMode", "None"],
-      ["ipiMode", "Pending"],
-      ["publisherMode", "Self-published"]
-    ]) {
-      const el = document.querySelector(`select[name="${name}"]`);
-      if (el) {
-        el.value = value;
-        el.dispatchEvent(new Event("change", { bubbles: true }));
-      }
-    }
-    const agree = document.querySelector('input[name="agreeToSplits"]');
-    if (agree) agree.checked = true;
-    const typed = document.querySelector('input[name="typedSignatureName"]');
-    if (typed && !typed.value) typed.value = document.querySelector('input[name="legalName"]')?.value || "Signer";
-    if (form) {
-      form.addEventListener("submit", (event) => {
-        if (input) input.value = input.value || png;
-        // Prevent SignaturePad sync from clearing the value / alerting.
-        if (input && !input.value) {
-          input.value = png;
-        }
-      }, true);
-      // Patch empty check used by the page script if a pad instance exists.
-      if (window.SignaturePad && SignaturePad.prototype) {
-        SignaturePad.prototype.isEmpty = function isEmpty() { return false; };
-      }
-    }
-  }, SIGNATURE_PNG);
+  await assertDrawnSignature(page);
   await page.locator("#signButton, button[type='submit']").first().scrollIntoViewIfNeeded();
-  page.once("dialog", (dialog) => dialog.dismiss().catch(() => {}));
   await Promise.all([
     page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => null),
     page.locator("#signButton").click({ noWaitAfter: false })
   ]);
   await page.waitForTimeout(1000);
-  let body = await page.locator("body").innerText();
-  if (!/Submitted|signature is saved|completed|final packet|already submitted/i.test(body)) {
-    // Last resort for stubborn WebKit device profiles: native requestSubmit after forcing fields.
-    await Promise.all([
-      page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => null),
-      page.evaluate((png) => {
-        const input = document.getElementById("signatureData");
-        if (input) input.value = png;
-        if (window.SignaturePad && SignaturePad.prototype) {
-          SignaturePad.prototype.isEmpty = function isEmpty() { return false; };
-        }
-        document.getElementById("signerForm")?.requestSubmit();
-      }, SIGNATURE_PNG)
-    ]);
-    await page.waitForTimeout(1000);
-    body = await page.locator("body").innerText();
-  }
+  const body = await page.locator("body").innerText();
   assert.doesNotMatch(body, /Request blocked|could not be verified/i);
   assert.match(body, /Submitted|signature is saved|completed|final packet|already submitted/i);
   return body;
@@ -428,10 +421,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
   assert.ok(health.commit, "health.commit must be present");
   assert.equal(health.commit, BUILD_COMMIT);
 
-  const artifactDir = process.env.BROWSER_TEST_ARTIFACT_DIR
-    || path.join("/opt/cursor/artifacts", `browser-signing-${Date.now()}`);
-  fs.mkdirSync(artifactDir, { recursive: true });
-  const outDir = artifactDir;
+  const outDir = browserArtifactDir("chromium-mixed");
 
   const browser = await launchBrowser(playwright, "chromium");
   t.after(async () => browser.close());
@@ -536,6 +526,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     // Mixed 60/40: creator signs in studio through the UI; collaborator is invited remotely.
     await cards.nth(0).locator('input[name="typedSignatureName"]').fill("O'Brien Producer");
     await drawSignature(page, cards.nth(0).locator("canvas.sig"));
+    await assertDrawnSignature(page, cards.nth(0).locator("canvas.sig"));
 
     await page.locator('[data-step-btn="3"]').click();
     await page.waitForTimeout(200);
@@ -660,7 +651,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     const agree = page.locator('input[name="agreeToSplits"]');
     if (await agree.count()) await agree.check();
     await page.fill('input[name="typedSignatureName"]', "QR One");
-    await drawSignature(page);
+    await drawSignaturePreferTouch(page);
     await page.locator('button[type="submit"]').first().click();
     await page.waitForTimeout(1500);
     assert.doesNotMatch(await page.locator("body").innerText(), /Request blocked|could not be verified/i);
@@ -690,7 +681,7 @@ test("Chromium: verification, mixed invite-first, QR join, Android + iPhone sign
     const agree = page.locator('input[name="agreeToSplits"]');
     if (await agree.count()) await agree.check();
     await page.fill('input[name="typedSignatureName"]', "QR Two");
-    await drawSignature(page);
+    await drawSignaturePreferTouch(page);
     await page.locator('button[type="submit"]').first().click();
     await page.waitForTimeout(1500);
     assert.doesNotMatch(await page.locator("body").innerText(), /Request blocked|could not be verified/i);
@@ -814,7 +805,7 @@ test("Firefox and WebKit native invite submit assert completed signedAt", async 
     });
     await page.goto(`${app.baseUrl}/split-sheet/sign/${sheetN.id}/${tokenN}`);
     await completeInviteSign(page, { legalName: "Guest", role: "Writer" });
-    for (const origin of origins) assert.notEqual(origin, "null");
+    for (const origin of origins) assert.notEqual(origin, "null", `${engine.name} Origin:null`);
     await context.close();
 
     const detail = await apiSheet(app.baseUrl, sheetN.id, accessToken);
@@ -842,8 +833,7 @@ test("Chromium: expired final PDF recovery E2E (native refresh-link form)", asyn
   });
   t.after(async () => app.stop());
 
-  const outDir = ROUND4_ARTIFACT_DIR;
-  fs.mkdirSync(outDir, { recursive: true });
+  const outDir = browserArtifactDir("round4");
 
   const ownerToken = await apiLogin(app.baseUrl, "pdf-recovery-owner@example.test", "Pdf-Recovery-Owner-123!");
   const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
@@ -963,8 +953,7 @@ test("Chromium: stale invite page rejected after QR join redistributes shares", 
   });
   t.after(async () => app.stop());
 
-  const outDir = ROUND4_ARTIFACT_DIR;
-  fs.mkdirSync(outDir, { recursive: true });
+  const outDir = browserArtifactDir("round4");
 
   const ownerToken = await apiLogin(app.baseUrl, "stale-page-owner@example.test", "Stale-Page-Owner-123!");
   const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
@@ -1045,8 +1034,7 @@ test("Chromium: full three-person QR session completes in browser; completion PD
   });
   t.after(async () => app.stop());
 
-  const outDir = ROUND4_ARTIFACT_DIR;
-  fs.mkdirSync(outDir, { recursive: true });
+  const outDir = browserArtifactDir("round4");
 
   const ownerToken = await apiLogin(app.baseUrl, "trio-qr-owner@example.test", "Trio-Qr-Owner-123!");
   const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
@@ -1113,7 +1101,7 @@ test("Chromium: full three-person QR session completes in browser; completion PD
   assert.equal(completed.status, "completed");
   assert.ok(completed.payload.auditChecksum);
 
-  const completionMail = await waitFor(() => mail.messages.find((row) => {
+  await waitFor(() => mail.messages.find((row) => {
     const decoded = decodeMail(row.raw);
     return /Content-Type:\s*application\/pdf/i.test(decoded)
       && /Completed Split Sheet|Split Sheet Complete/i.test(decoded)
@@ -1121,30 +1109,36 @@ test("Chromium: full three-person QR session completes in browser; completion PD
   }), { label: "completion email with PDF" });
 
   const contributorEmails = ["trio-one@example.test", "trio-two@example.test", "trio-three@example.test"];
-  for (const email of contributorEmails) {
-    const gotRecipient = completionMail.recipients?.some((row) => row.toLowerCase() === email.toLowerCase())
-      || decodeMail(completionMail.raw).toLowerCase().includes(email.toLowerCase());
-    assert.ok(gotRecipient, `completion email must include ${email}`);
-  }
-
-  const attachmentBytes = pdfBytesFromMimeMessage(completionMail.raw);
-  assert.ok(attachmentBytes, "completion email must attach PDF bytes");
   const diskBytes = fs.readFileSync(storedFinalPdfPath(app.directory, sheet.id));
-  const attachmentSha = sha256Hex(attachmentBytes);
   const diskSha = sha256Hex(diskBytes);
-  assert.equal(attachmentSha, diskSha, "completion attachment SHA must match stored final PDF");
-
-  const downloadRel = pdfDownloadPathFromMail([completionMail], { sheetId: sheet.id })
-    || completed.pdfUrl.replace(app.baseUrl, "");
-  const downloadUrl = downloadRel.startsWith("http") ? downloadRel : `${app.baseUrl}${downloadRel}`;
-
+  const recipientHashes = [];
   for (const email of contributorEmails) {
+    const completionMail = mail.messages.find((row) => {
+      const decoded = decodeMail(row.raw);
+      const delivered = row.recipients?.some((recipient) => recipient.toLowerCase() === email.toLowerCase());
+      return delivered
+        && /Content-Type:\s*application\/pdf/i.test(decoded)
+        && /Completed Split Sheet|Split Sheet Complete/i.test(decoded)
+        && decoded.includes(sheet.id);
+    });
+    assert.ok(completionMail, `completion email must be delivered to ${email}`);
+    const attachmentBytes = pdfBytesFromMimeMessage(completionMail.raw);
+    assert.ok(attachmentBytes, `completion email for ${email} must attach PDF bytes`);
+    const attachmentSha = sha256Hex(attachmentBytes);
+    assert.equal(attachmentSha, diskSha, `completion attachment for ${email} must match stored final PDF`);
+    const downloadRel = pdfDownloadPathFromMail([completionMail], { sheetId: sheet.id, email });
+    assert.ok(downloadRel, `completion email for ${email} must include that recipient's PDF link`);
+    const downloadUrl = downloadRel.startsWith("http") ? downloadRel : `${app.baseUrl}${downloadRel}`;
     await withPage(async (page) => {
       const bytes = await downloadPdfBytesInBrowser(page, downloadUrl);
-      assert.equal(sha256Hex(bytes), diskSha, `downloaded PDF for ${email} must match stored final file`);
+      const downloadSha = sha256Hex(bytes);
+      assert.equal(downloadSha, diskSha, `downloaded PDF for ${email} must match stored final file`);
+      assert.equal(downloadSha, attachmentSha, `downloaded PDF for ${email} must match that recipient's attachment`);
       assertPdfChecksumMatchesRecord(bytes, completed.payload.auditChecksum);
+      recipientHashes.push(downloadSha);
     });
   }
+  assert.equal(new Set(recipientHashes).size, 1, "all recipient downloads must share one final PDF hash");
   await withPage(async (page) => {
     await page.goto(`${app.baseUrl}/split-sheet`);
     await page.screenshot({ path: path.join(outDir, "trio-05-completed.png"), fullPage: true });
@@ -1167,8 +1161,7 @@ test("WebKit desktop and WebKit iPhone 13 profile: invite signing and QR slot si
   });
   t.after(async () => app.stop());
 
-  const outDir = ROUND4_ARTIFACT_DIR;
-  fs.mkdirSync(outDir, { recursive: true });
+  const outDir = browserArtifactDir("round4");
 
   const ownerToken = await apiLogin(app.baseUrl, "webkit-owner@example.test", "Webkit-Owner-Password-123!");
 
@@ -1255,7 +1248,8 @@ test("WebKit desktop and WebKit iPhone 13 profile: invite signing and QR slot si
     assert.ok(doc.payload.contributors.find((c) => /webkit-qr-a@/i.test(c.email))?.signedAt, "WebKit desktop QR sign must persist");
   }
 
-  // WebKit iPhone 13 device profile (not physical iPhone): touch-preferred signing.
+  // WebKit iPhone 13 device profile (not physical iPhone). Playwright WebKit has no
+  // touch-drag API, so this case draws with pointer input and asserts the pad recorded ink.
   {
     const iphone = playwright.devices["iPhone 13"];
     const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
@@ -1295,6 +1289,44 @@ test("WebKit desktop and WebKit iPhone 13 profile: invite signing and QR slot si
     await context.close();
     const detail = await apiSheet(app.baseUrl, sheet.id, ownerToken);
     assert.equal(detail.status, "completed", "WebKit iPhone 13 profile invite must complete sheet");
+  }
+
+  // WebKit iPhone 13 profile: QR slot signing. Playwright WebKit has no touch-drag
+  // API, so this case uses pointer drawing and asserts the pad recorded ink.
+  {
+    const iphone = playwright.devices["iPhone 13"];
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${ownerToken}` },
+      body: JSON.stringify({
+        songTitle: "WebKit iPhone Profile QR",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          { legalName: "Touch QR A", role: "Producer", email: "webkit-touch-qr-a@example.test", writerShare: 50, publisherShare: 50 },
+          { legalName: "Touch QR B", role: "Writer", email: "webkit-touch-qr-b@example.test", writerShare: 50, publisherShare: 50 }
+        ]
+      })
+    });
+    const createdBody = await created.text();
+    assert.equal(created.status, 201, createdBody.slice(0, 300));
+    const sheet = JSON.parse(createdBody).splitSheet;
+    const qr = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}/qr`, {
+      headers: { authorization: `Bearer ${ownerToken}` }
+    })).json();
+    const context = await webkit.newContext(iphone);
+    const page = await context.newPage();
+    await page.goto(`${qr.url}?slot=0`);
+    await completeQrSlotSign(page, {
+      legalName: "Touch QR A",
+      role: "Producer",
+      email: "webkit-touch-qr-a@example.test"
+    }, { preferTouch: true });
+    await page.screenshot({ path: path.join(outDir, "webkit-iphone13-profile-qr-signed.png"), fullPage: true });
+    await context.close();
+    const doc = await apiSheet(app.baseUrl, sheet.id, ownerToken);
+    assert.ok(doc.payload.contributors.find((c) => /webkit-touch-qr-a@/i.test(c.email))?.signedAt, "WebKit iPhone 13 profile QR sign must persist");
   }
 });
 

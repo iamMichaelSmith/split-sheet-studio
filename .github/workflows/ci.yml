@@ -18,10 +18,20 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium firefox webkit
       - name: Real-browser signing regressions (CSRF on, no injected Origin)
-        run: npm run test:browser
+        run: |
+          mkdir -p "$BROWSER_TEST_ARTIFACT_DIR"
+          npm run test:browser 2>&1 | tee "$BROWSER_TEST_ARTIFACT_DIR/browser-signing.log"
         env:
           APP_BUILD_COMMIT: ${{ github.sha }}
           APP_RELEASE_ID: ${{ github.sha }}
+          BROWSER_TEST_ARTIFACT_DIR: ${{ github.workspace }}/browser-artifacts
+      - name: Upload browser screenshots and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-signing-${{ github.sha }}
+          path: browser-artifacts
+          if-no-files-found: ignore
       - name: Install isolated PostgreSQL test tools
         run: sudo apt-get update && sudo apt-get install -y postgresql-16
       - run: npm run test:postgres

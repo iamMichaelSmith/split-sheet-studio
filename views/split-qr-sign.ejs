@@ -110,10 +110,10 @@
       hint.textContent = 'Signature tool failed to load. Refresh the page.';
     } else {
       const pad=new SignaturePad(canvas,{backgroundColor:'rgb(255,255,255)'});
-      const resize=()=>{const ratio=Math.max(window.devicePixelRatio||1,1);const data=input.value;canvas.width=canvas.offsetWidth*ratio;canvas.height=canvas.offsetHeight*ratio;canvas.getContext('2d').scale(ratio,ratio);if(data&&data.startsWith('data:image/')){try{pad.fromDataURL(data);}catch{}}};
+      const resize=()=>{const ratio=Math.max(window.devicePixelRatio||1,1);const data=(!pad.isEmpty()?pad.toDataURL():input.value);canvas.width=canvas.offsetWidth*ratio;canvas.height=canvas.offsetHeight*ratio;canvas.getContext('2d').scale(ratio,ratio);if(data&&data.startsWith('data:image/')){try{pad.fromDataURL(data);}catch{}}};
       const sync=()=>{const has=!pad.isEmpty();input.value=has?pad.toDataURL():'';hint.style.display=has?'none':'block';};
       resize();window.addEventListener('resize',resize);
-      canvas.addEventListener('mouseup',sync);canvas.addEventListener('touchend',sync);canvas.addEventListener('pointerup',sync);
+      canvas.addEventListener('mouseup',sync);canvas.addEventListener('touchend',sync);canvas.addEventListener('pointerup',sync);pad.addEventListener('endStroke',sync);
       document.getElementById('clearSig').addEventListener('click',()=>{pad.clear();sync();});
       form.addEventListener('submit',(event)=>{if(window.ContributorFields) ContributorFields.syncAll();sync();if(!input.value){event.preventDefault();alert('Please draw your signature before submitting.');}});
       sync();

@@ -11,4 +11,5 @@ vst/build-release-clean/
 vst/.cmake/
 vst/dist/
 tmp/
+browser-artifacts/
 deploy/aws/task-definition.csp-fix.json

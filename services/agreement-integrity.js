@@ -133,6 +133,19 @@ function isServerLegacyMigratedSignature(contributor = {}) {
 }
 
 /**
+ * Display-time legacy evidence. Completed pre-release sheets are never rewritten
+ * just to show this: a signed row with no ownership checksum, and either a
+ * server migration marker or a document that still lacks the binding stamp,
+ * is treated as historical and unverified.
+ */
+function isDisplayLegacyUnverifiedSignature(contributor = {}, payload = {}) {
+  if (!contributor?.signedAt) return false;
+  if (String(contributor.signedAgreementChecksum || "").trim()) return false;
+  if (isServerLegacyMigratedSignature(contributor)) return true;
+  return isLegacyAgreementBinding(payload);
+}
+
+/**
  * Pre-release signatures had no ownership binding. Mark them clearly as
  * historical/unverified — do NOT invent a verified checksum match against
  * whatever terms happen to be stored now (ownership may have changed).
@@ -219,11 +232,13 @@ function allowsLegacySignatureBinding(contributor = {}, payload = {}) {
   return isLegacyAgreementBinding(payload);
 }
 
-function legacySignatureEvidenceLabel(contributor = {}) {
-  if (!isServerLegacyMigratedSignature(contributor) && !contributor?.signedIdentityRecord?.migratedFromLegacy) {
+function legacySignatureEvidenceLabel(contributor = {}, payload = {}) {
+  if (!isDisplayLegacyUnverifiedSignature(contributor, payload)
+    && !contributor?.signedIdentityRecord?.migratedFromLegacy) {
     return null;
   }
-  return "Legacy signature — historical ownership terms were not captured at signing and are not independently verified.";
+  if (String(contributor?.signedAgreementChecksum || "").trim()) return null;
+  return "Earlier signature — ownership terms at signing were not recorded and are not independently verified.";
 }
 
 /**
@@ -286,6 +301,7 @@ module.exports = {
   isCompletedDocument,
   isLegacyAgreementBinding,
   isServerLegacyMigratedSignature,
+  isDisplayLegacyUnverifiedSignature,
   legacySignatureEvidenceLabel,
   ownershipTermsEqual,
   sharesAreFrozen,
