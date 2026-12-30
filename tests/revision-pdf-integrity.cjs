@@ -9,6 +9,7 @@ const path = require("node:path");
 const { startApp } = require("./helpers/isolated-app.cjs");
 const { startSmtpSink, emailToken } = require("./helpers/smtp-sink.cjs");
 const { startTemporaryPostgres } = require("./helpers/temporary-postgres.cjs");
+const { extractPdfPlainText } = require("./helpers/pdf-text.cjs");
 
 const SIGNATURE_PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
 const PDF_SECRET = "release-test-pdf-link-secret-never-production";
@@ -27,34 +28,6 @@ async function startRevisionApp(overrides = {}) {
     if (database) await database.stop();
   };
   return app;
-}
-
-function extractPdfPlainText(buffer) {
-  const zlib = require("node:zlib");
-  const raw = Buffer.from(buffer).toString("binary");
-  const bodies = [];
-  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match;
-  while ((match = re.exec(raw))) {
-    const body = Buffer.from(match[1], "binary");
-    try {
-      bodies.push(zlib.inflateSync(body).toString("latin1"));
-    } catch {
-      bodies.push(body.toString("latin1"));
-    }
-  }
-  if (!bodies.length) bodies.push(Buffer.from(buffer).toString("latin1"));
-  const pieces = [];
-  for (const body of bodies) {
-    for (const hex of body.matchAll(/<([0-9A-Fa-f]+)>/g)) {
-      let decoded = "";
-      for (let i = 0; i < hex[1].length; i += 2) {
-        decoded += String.fromCharCode(parseInt(hex[1].slice(i, i + 2), 16));
-      }
-      pieces.push(decoded);
-    }
-  }
-  return pieces.join("");
 }
 
 function assertPdfChecksumMatchesRecord(pdfBuffer, recordedChecksum) {
@@ -1861,4 +1834,32 @@ test("mid-chain archive interruption converges predecessors and revokes links", 
 
 test("archive success before email interruption retries without duplicate completion mail", async () => {
   await runInterruptedRevisionCase("after-archive-before-email");
+});
+
+test("PDF text extract still finds the printed checksum when a compressed stream ends with CR", () => {
+  const zlib = require("node:zlib");
+  const checksum = "ab".repeat(32);
+  const plain = Buffer.from(
+    `BT <${Buffer.from("Record checksum").toString("hex")}> Tj ET\nBT <${Buffer.from(checksum).toString("hex")}> Tj ET\n`,
+    "latin1"
+  );
+  let compressed = null;
+  for (let pad = 0; pad < 4000; pad += 1) {
+    const candidate = zlib.deflateSync(Buffer.concat([plain, Buffer.from(` ${pad}`)]));
+    if (candidate[candidate.length - 1] === 0x0d) {
+      compressed = candidate;
+      break;
+    }
+  }
+  assert.ok(compressed, "need a deflate payload whose last byte is CR to lock the extractor regression");
+  const pdf = Buffer.concat([
+    Buffer.from("%PDF-1.4\n1 0 obj\n<< /Length ", "latin1"),
+    Buffer.from(String(compressed.length), "latin1"),
+    Buffer.from(" /Filter /FlateDecode >>\nstream\n", "latin1"),
+    compressed,
+    Buffer.from("\nendstream\nendobj\n%%EOF\n", "latin1")
+  ]);
+  const text = extractPdfPlainText(pdf);
+  assert.match(text, /Record checksum/i);
+  assert.ok(text.toLowerCase().includes(checksum), "checksum page must survive a compressed stream that ends with CR");
 });

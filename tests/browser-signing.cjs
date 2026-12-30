@@ -14,6 +14,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { startApp } = require("./helpers/isolated-app.cjs");
 const { startSmtpSink, emailToken } = require("./helpers/smtp-sink.cjs");
+const { extractPdfPlainText } = require("./helpers/pdf-text.cjs");
 
 const BUILD_COMMIT = process.env.APP_BUILD_COMMIT
   || require("node:child_process").execSync("git rev-parse HEAD", { encoding: "utf8" }).trim();
@@ -57,34 +58,6 @@ function mintExpiredV2Token(docId, epoch = "1") {
 
 function storedFinalPdfPath(appDirectory, sheetId) {
   return path.join(appDirectory, "pdfs", `split-sheet-${sheetId}-final.pdf`);
-}
-
-function extractPdfPlainText(buffer) {
-  const zlib = require("node:zlib");
-  const raw = Buffer.from(buffer).toString("binary");
-  const bodies = [];
-  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match;
-  while ((match = re.exec(raw))) {
-    const body = Buffer.from(match[1], "binary");
-    try {
-      bodies.push(zlib.inflateSync(body).toString("latin1"));
-    } catch {
-      bodies.push(body.toString("latin1"));
-    }
-  }
-  if (!bodies.length) bodies.push(Buffer.from(buffer).toString("latin1"));
-  const pieces = [];
-  for (const body of bodies) {
-    for (const hex of body.matchAll(/<([0-9A-Fa-f]+)>/g)) {
-      let decoded = "";
-      for (let i = 0; i < hex[1].length; i += 2) {
-        decoded += String.fromCharCode(parseInt(hex[1].slice(i, i + 2), 16));
-      }
-      pieces.push(decoded);
-    }
-  }
-  return pieces.join("");
 }
 
 function assertPdfChecksumMatchesRecord(pdfBuffer, recordedChecksum) {
