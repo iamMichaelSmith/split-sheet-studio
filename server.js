@@ -25,6 +25,8 @@ const { createDatabaseService } = require("./services/database-service");
 const { createContactService } = require("./services/contact-service");
 const { createEmailJourneyService, journeyEmail, JOURNEYS } = require("./services/email-journey-service");
 const { createCollaboratorService } = require("./services/collaborator-service");
+const { createPassportService } = require("./services/passport-service");
+const { mountPassportRoutes, passportsEnabledFromEnv } = require("./services/passport-http");
 const { createBrandingService } = require("./services/branding-service");
 const {
   buildQrDataUrl,
@@ -177,6 +179,7 @@ const analyticsDebug = String(process.env.GA_DEBUG || "").toLowerCase() === "tru
 const contactExportToken = String(process.env.CONTACT_EXPORT_TOKEN || "").trim();
 const onboardingAutomationToken = String(process.env.ONBOARDING_AUTOMATION_TOKEN || "").trim();
 const emailJourneysEnabled = process.env.EMAIL_JOURNEYS_ENABLED === "true";
+const passportsEnabled = passportsEnabledFromEnv(process.env);
 const emailJourneyMode = process.env.EMAIL_JOURNEYS_MODE || "beta";
 const emailJourneyBetaRecipients = String(process.env.EMAIL_JOURNEY_BETA_RECIPIENTS || "").split(",").map(email => email.trim().toLowerCase()).filter(Boolean);
 const emailJourneyDayMinutes = emailJourneyMode === "beta" ? Math.max(1, Number(process.env.EMAIL_JOURNEY_DAY_MINUTES || 1440)) : 1440;
@@ -631,6 +634,10 @@ const collaboratorService = createCollaboratorService({
   db: databaseService.client,
   provider: databaseService.provider
 });
+const passportService = createPassportService({
+  db: databaseService.client,
+  provider: databaseService.provider
+});
 const brandingService = createBrandingService({
   dataDir,
   authService
@@ -886,6 +893,8 @@ function signerSuccessRenderModel(req, overrides = {}) {
     showVaultSignupCta: !req.webUser?.id,
     signupVaultUrl: `/signup?next=${vaultNext}`,
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    passportsEnabled,
+    webUser: req.webUser || null,
     ...overrides
   };
 }
@@ -1199,6 +1208,8 @@ function splitSignerTimeline(docJson) {
     writerShare: Number(c.writerShare || 0),
     publisherShare: Number(c.publisherShare || 0),
     masterShare: Number(c.masterShare || 0),
+    managementContact: c.managementContact || "",
+    preferredCredits: c.preferredCredits || "",
     inviteSentAt: c.inviteSentAt || null,
     inviteEmailStatus: c.inviteEmailStatus || "unknown",
     inviteCount: Number(c.inviteCount || 0),
@@ -1535,6 +1546,11 @@ function drawContributorDetailSection(pdf, contributor, index, rightsScope = "co
   drawDetailRow(pdf, "Publisher Name", pdfFieldLabel("publisher", contributor.publisherName), col1, y, colWidth);
   drawDetailRow(pdf, "Publisher IPI / CAE", pdfFieldLabel("publisherIpi", contributor.publisherIpi), col2, y, colWidth);
   y += 34;
+  if (contributor.preferredCredits || contributor.managementContact) {
+    drawDetailRow(pdf, "Preferred credits", contributor.preferredCredits, col1, y, colWidth);
+    drawDetailRow(pdf, "Management contact", contributor.managementContact, col2, y, colWidth);
+    y += 34;
+  }
   drawDetailRow(pdf, "Writer Share", formatPercent(contributor.writerShare), col1, y, colWidth);
   drawDetailRow(pdf, "Publisher Share", formatPercent(contributor.publisherShare), col2, y, colWidth);
 
@@ -2902,16 +2918,18 @@ function isSigningInvitePath(pathname) {
 }
 
 async function establishWebSession(req, user) {
-  // Preserve campaign attribution, post-auth destinations, and queued GA events across regeneration.
+  // Preserve campaign attribution, post-auth destinations, passport resume, and queued GA events across regeneration.
   // Events live on session.gaEvents (see queueGaEvent / consumeGaEvents) — not queuedGaEvents.
   const preservedAttribution = req.session?.attribution || null;
   const preservedSignupNext = req.session?.signupNext || null;
+  const preservedPassportResume = req.session?.passportResume || null;
   const preservedGaEvents = Array.isArray(req.session?.gaEvents) ? req.session.gaEvents : [];
   await new Promise((resolve, reject) => req.session.regenerate((error) => error ? reject(error) : resolve()));
   req.session.userId = user.id;
   req.session.passwordChangedAt = user.passwordChangedAt || null;
   if (preservedAttribution) req.session.attribution = preservedAttribution;
   if (preservedSignupNext) req.session.signupNext = preservedSignupNext;
+  if (preservedPassportResume) req.session.passportResume = preservedPassportResume;
   if (preservedGaEvents.length) req.session.gaEvents = preservedGaEvents.slice(-10);
 }
 
@@ -3544,9 +3562,31 @@ app.use(attachWebUser);
 app.use((req, res, next) => {
   res.locals.pdfDownloadPath = pdfDownloadPath;
   res.locals.pdfViewPath = pdfViewPath;
+  res.locals.passportsEnabled = passportsEnabled;
   res.locals.signupNext = defaultPostAuthPath(req.body?.next || req.query.next || req.session.signupNext, "/split-sheet");
   if(req.path === '/signup' && req.query.next) req.session.signupNext=res.locals.signupNext;
   next();
+});
+
+const passportHttp = mountPassportRoutes(app, {
+  passportService,
+  enabled: passportsEnabled,
+  requireWebAuth,
+  requireApiAuth,
+  ensureAppHost,
+  updateSubmissionWithRetry,
+  loadSubmission,
+  isPast,
+  agreementTermsChecksum,
+  splitSignerTimeline,
+  assertDocumentMutable,
+  sessionTokensEqual,
+  publicQrSlots,
+  requireEmailVerification,
+  rateLimiters: {
+    view: signerViewLimiter,
+    submit: signerSubmitLimiter
+  }
 });
 
 app.get("/robots.txt", (req, res) => {
@@ -5307,6 +5347,14 @@ app.post("/api/split-sheets/:id/signers/:index/resend", requireApiAuth, splitFin
 async function splitSheetRenderModel(req, overrides = {}) {
   const usage = await usageSummaryForUser(req.webUser);
   const approvedCollaborators = await approvedCollaboratorViewModel(req.webUser);
+  let ownerPassport = null;
+  if (passportsEnabled && req.webUser?.id) {
+    try {
+      ownerPassport = await passportService.getOwnedPassport(req.webUser.id);
+    } catch {
+      ownerPassport = null;
+    }
+  }
   return {
     error: null,
     user: req.webUser,
@@ -5315,6 +5363,8 @@ async function splitSheetRenderModel(req, overrides = {}) {
     revisionSource: null,
     crewNotice: null,
     approvedCollaborators,
+    ownerPassport,
+    passportsEnabled,
     ...overrides
   };
 }
@@ -5459,21 +5509,54 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
       title: "Wrong account signed in",
       message: "You are signed in as a different person than this invitation.",
       details: "Sign out, then open the invite link again. No account is required to sign.",
-      actionHref: "/logout",
-      actionLabel: "Sign out",
+      actionHref: null,
+      actionLabel: null,
+      extraHtml: passportHttp.signOutExtraHtml(),
       debugLink: null
     });
   }
+  const passportOffer = await passportHttp.passportOfferForSigner({
+    webUser: req.webUser,
+    signer,
+    shareAction: `/split-sheet/sign/${doc.id}/${signer.signerToken}/passport-share`,
+    resumeAction: `/split-sheet/sign/${doc.id}/${signer.signerToken}/passport-resume`
+  });
+  const passportShared = String(req.query.passport || "") === "shared";
   res.render("split-sign", {
     doc,
     signer,
     timeline: splitSignerTimeline(doc),
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    passportOffer,
     error: null,
-    success: null
+    success: passportShared
+      ? "Selected passport details were applied for this session. Review them below, then sign this agreement."
+      : null
   });
 });
+
+async function inviteSignPageLocals(req, doc, signer, overrides = {}) {
+  const passportOffer = overrides.passportOffer !== undefined
+    ? overrides.passportOffer
+    : await passportHttp.passportOfferForSigner({
+      webUser: req.webUser,
+      signer,
+      shareAction: `/split-sheet/sign/${doc.id}/${signer.signerToken}/passport-share`,
+      resumeAction: `/split-sheet/sign/${doc.id}/${signer.signerToken}/passport-resume`
+    });
+  return {
+    doc,
+    signer,
+    timeline: splitSignerTimeline(doc),
+    agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
+    fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    passportOffer,
+    error: null,
+    success: null,
+    ...overrides
+  };
+}
 
 function signerProfileFromInput(input = {}) {
   const choices = applyContributorFieldChoices(input);
@@ -5544,15 +5627,12 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     profileInput = signerProfileFromInput(req.body);
     signatureData = validateSignatureImage(req.body.signatureData);
   } catch (error) {
-    return res.status(error.statusCode || 400).render("split-sign", {
-      doc: invitation,
-      signer: invitedSigner,
-      timeline: splitSignerTimeline(invitation),
-      agreementTermsChecksum: agreementTermsChecksum(invitation.payload || {}),
-      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
-      error: error.message || "Invalid signature or profile details.",
-      success: null
-    });
+    return res.status(error.statusCode || 400).render(
+      "split-sign",
+      await inviteSignPageLocals(req, invitation, invitedSigner, {
+        error: error.message || "Invalid signature or profile details."
+      })
+    );
   }
 
   let validationError = null;
@@ -5585,8 +5665,9 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     }
 
     // Profile updates (legalName etc.) must not change ownership shares/emails of others.
+    // Preserve passport extras (management contact, preferred credits) the sign form does not collect.
     const priorEmail = String(currentSigner.email || "").trim().toLowerCase();
-    Object.assign(currentSigner, profileInput);
+    Object.assign(currentSigner, passportService.preservePassportExtras(currentSigner, profileInput));
     if (priorEmail) currentSigner.email = priorEmail; // invite email is identity; do not let the form retarget the slot
     const missingProfile = missingSignerProfileFields(currentSigner, doc.payload?.rightsScope);
     if (!typedSignatureName || !agreementAccepted) {
@@ -5666,17 +5747,14 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   }
   if (mutation.invalidInput) {
     const missingProfile = validationError.missingProfile || [];
-    return res.status(400).render("split-sign", {
-      doc: validationError.doc,
-      signer: validationError.signer,
-      timeline: splitSignerTimeline(validationError.doc),
-      agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
-      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
-      error: missingProfile.length
-        ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
-        : "Review confirmation, typed name, and drawn signature are required.",
-      success: null
-    });
+    return res.status(400).render(
+      "split-sign",
+      await inviteSignPageLocals(req, validationError.doc, validationError.signer, {
+        error: missingProfile.length
+          ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
+          : "Review confirmation, typed name, and drawn signature are required."
+      })
+    );
   }
 
   if (!mutation.alreadySigned && mutation.signer) {
@@ -5795,11 +5873,22 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
   }
 
   if (selected) {
+    const passportShared = String(req.query.passport || "") === "shared";
+    const passportOffer = await passportHttp.passportOfferForSigner({
+      webUser: req.webUser,
+      signer: selected,
+      shareAction: `/split-sheet/qr/${doc.id}/${req.params.token}/passport-share`,
+      resumeAction: `/split-sheet/qr/${doc.id}/${req.params.token}/passport-resume`
+    });
     return res.render("split-qr-sign", {
       ...qrLocals,
       signer: selected,
       slotIndex: selectedIndex,
-      joinMode: false
+      joinMode: false,
+      passportOffer,
+      success: passportShared
+        ? "Selected passport details were applied for this session. Review them below, then sign."
+        : null
     });
   }
 
@@ -5972,7 +6061,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       return { immutable: true, message: error.message, skipSave: true };
     }
 
-    Object.assign(currentSigner, profileInput);
+    Object.assign(currentSigner, passportService.preservePassportExtras(currentSigner, profileInput));
     if (slotEmail) currentSigner.email = slotEmail;
 
     const missingProfile = missingSignerProfileFields(currentSigner, doc.payload?.rightsScope);
@@ -6104,15 +6193,28 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
   if (mutation.invalidInput) {
     const missingProfile = validationError?.missingProfile || [];
+    const qrSigner = validationError.signer || { ...profileInput, email };
+    const qrSlot = validationError.slotIndex ?? requestedSlot;
     return res.status(400).render("split-qr-sign", {
       doc: validationError.doc,
       token: req.params.token,
-      signer: validationError.signer || { ...profileInput, email },
-      slotIndex: validationError.slotIndex ?? requestedSlot,
+      slots: publicQrSlots(validationError.doc),
+      selected: qrSigner,
+      signer: qrSigner,
+      slotIndex: qrSlot,
       joinMode,
+      joinBlocked: sharesAreFrozen(validationError.doc.payload),
+      revisionUrl: revisionUrlFor(validationError.doc),
       agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
       fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       timeline: splitSignerTimeline(validationError.doc),
+      passportOffer: await passportHttp.passportOfferForSigner({
+        webUser: req.webUser,
+        signer: qrSigner,
+        shareAction: `/split-sheet/qr/${validationError.doc.id}/${req.params.token}/passport-share`,
+        resumeAction: `/split-sheet/qr/${validationError.doc.id}/${req.params.token}/passport-resume`
+      }),
+      success: null,
       error: validationError.totalsError
         ? "Ownership totals must equal 100% before this signature can be saved."
         : (missingProfile.length
@@ -6149,9 +6251,13 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
   const signer = mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
+  const qrSlotIndex = (mutation.doc.payload?.contributors || []).findIndex((row) => row === signer
+    || (signer?.email && String(row.email || "").toLowerCase() === String(signer.email || "").toLowerCase() && row.signedAt === signer.signedAt));
   return res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
+    qrSessionToken: req.params.token,
+    slotIndex: qrSlotIndex >= 0 ? qrSlotIndex : requestedSlot,
     everyoneSigned,
     emailResult,
     message: mutation.alreadySigned

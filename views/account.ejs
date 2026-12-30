@@ -113,6 +113,18 @@
               <div class="stat-label">Song name</div>
               <b><%= songName %></b>
               <div class="small"><%= doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status %> · <%= doc.createdAt %> · ID <%= doc.id %></div>
+              <% const sharedExtras = (doc.payload?.contributors || []).filter((row) => row.managementContact || row.preferredCredits); %>
+              <% if (sharedExtras.length) { %>
+                <div class="small">
+                  <% sharedExtras.forEach(function(row){ %>
+                    <%= row.legalName || row.email %>:
+                    <% if (row.preferredCredits) { %>credits “<%= row.preferredCredits %>”<% } %>
+                    <% if (row.preferredCredits && row.managementContact) { %> · <% } %>
+                    <% if (row.managementContact) { %>mgmt <%= row.managementContact %><% } %>
+                    <br>
+                  <% }) %>
+                </div>
+              <% } %>
               <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
                 <div class="small"><%= doc.payload.revisionAuthorityNote %></div>
               <% } %>
@@ -161,6 +173,9 @@
           <p class="small">Collaborators are saved when they are added to a sent sheet or finish signing. Use one-click add or Copy Last Session's Crew on the split sheet form.</p>
         </div>
         <div class="vault-actions">
+          <% if (typeof passportsEnabled !== 'undefined' && passportsEnabled) { %>
+            <a class="button-link button-link-secondary" href="/account/passport">My passport</a>
+          <% } %>
           <a class="button-link button-link-secondary" href="<%= splitSheetUrl %>?copyLastCrew=1">Copy last crew</a>
           <a class="button-link button-link-secondary" href="<%= splitSheetUrl %>">Create split sheet</a>
         </div>
@@ -169,6 +184,12 @@
         <div class="card legal-note">Approved collaborator deleted.</div>
       <% } else if (collaboratorNotice === "kept") { %>
         <div class="card legal-note">Only the selected approved collaborator was kept.</div>
+      <% } %>
+      <% if (typeof passportsEnabled !== 'undefined' && passportsEnabled) { %>
+        <div class="card legal-note passport-roster-note">
+          <b>Artist / Producer Passport is separate.</b>
+          Your private reusable profile lives on <a href="/account/passport">your passport</a>. This roster is the studio-owned list saved after collaborators approve and sign a sheet.
+        </div>
       <% } %>
       <% if (!approvedCollaborators.enabled) { %>
         <div class="empty-state">

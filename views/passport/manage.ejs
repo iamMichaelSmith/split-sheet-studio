@@ -1,0 +1,141 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Artist / Producer Passport | Split Sheet Studio</title>
+  <link rel="stylesheet" href="/style.css?v=6">
+  <script nonce="<%= cspNonce %>" src="/site-controls.js" defer></script>
+  <script nonce="<%= cspNonce %>" src="/js/contributor-fields.js" defer></script>
+  <%- include('../partials/analytics') %>
+  <%- include('../partials/site-icons') %>
+</head>
+<body>
+  <div class="wrap account-wrap">
+    <div class="timeline-top account-top">
+      <div>
+        <%- include('../partials/app-logo') %>
+        <div class="stat-label">Private reusable profile</div>
+        <h1>Artist / Producer Passport</h1>
+        <p class="small">Save your publishing details once. On each new session, choose what to share before you sign.</p>
+      </div>
+      <div class="vault-actions">
+        <a class="button-link button-link-secondary" href="/account">Back to account</a>
+        <a class="button-link button-link-secondary" href="/account?tab=collaborators">Studio roster</a>
+      </div>
+    </div>
+
+    <% if (notice === "saved") { %>
+      <div class="card banner"><b>Passport saved.</b> Only you can see it until you share selected details on a session.</div>
+    <% } else if (notice === "saved_from_signature") { %>
+      <div class="card banner"><b>Passport updated from your signed details.</b> Next session you can choose what to reuse.</div>
+    <% } else if (notice === "deleted") { %>
+      <div class="card legal-note">Passport removed from this account.</div>
+    <% } else if (notice === "missing") { %>
+      <div class="card form-error"><b>We could not find a matching signed invite for this account.</b></div>
+    <% } else if (notice === "verify") { %>
+      <div class="card legal-note"><b>Confirm your email</b> on this account, then try saving again.</div>
+    <% } %>
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+
+    <section class="card passport-hero">
+      <div class="stat-label">How it works</div>
+      <h2>Save once. Share only when you choose.</h2>
+      <p class="small">Studios keep their own contact list after someone signs. Your passport is yours — private until you approve details for a session.</p>
+      <ul class="passport-points small">
+        <li>Use the same account email you sign with so your passport can fill the next invite or QR slot.</li>
+        <li>On each session, pick which details to share before you sign.</li>
+        <li>Percentages and signatures are still agreed on that sheet alone.</li>
+      </ul>
+    </section>
+
+    <form method="post" action="/account/passport" class="card passport-form" id="passportForm">
+      <div class="timeline-top">
+        <div>
+          <div class="stat-label"><%= passport ? "Update passport" : "Create passport" %></div>
+          <h2><%= passport ? "Your saved details" : "Add your reusable details" %></h2>
+        </div>
+        <% if (passport) { %>
+          <span class="pill status-signed">Saved <%= passport.updatedAt ? String(passport.updatedAt).slice(0, 10) : '' %></span>
+        <% } %>
+      </div>
+
+      <div class="row">
+        <div>
+          <label class="label-required" for="passport-legalName">Legal name</label>
+          <input id="passport-legalName" name="legalName" value="<%= passport?.legalName || '' %>" required autocomplete="name">
+        </div>
+        <div>
+          <label for="passport-stageName">Stage name</label>
+          <input id="passport-stageName" name="stageName" value="<%= passport?.stageName || '' %>" autocomplete="nickname">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Email</label>
+          <input type="email" value="<%= user.email %>" readonly>
+          <p class="small field-hint">Tied to this account so only you can open the passport.</p>
+        </div>
+        <div>
+          <label for="passport-role">Preferred role</label>
+          <input id="passport-role" name="role" value="<%= passport?.role || '' %>" placeholder="artist / producer / writer">
+        </div>
+      </div>
+      <div class="row">
+        <div>
+          <label for="passport-phone">Phone <span class="field-optional">(optional)</span></label>
+          <input id="passport-phone" name="phone" value="<%= passport?.phone || '' %>" autocomplete="tel">
+        </div>
+        <div>
+          <label for="passport-managementContact">Management contact</label>
+          <input id="passport-managementContact" name="managementContact" value="<%= passport?.managementContact || '' %>" placeholder="Manager name or email">
+        </div>
+      </div>
+      <label for="passport-address">Address <span class="field-optional">(optional)</span></label>
+      <input id="passport-address" name="address" value="<%= passport?.address || '' %>" autocomplete="street-address">
+      <label for="passport-preferredCredits">Preferred credits</label>
+      <input id="passport-preferredCredits" name="preferredCredits" value="<%= passport?.preferredCredits || '' %>" placeholder="How you want to be credited">
+
+      <%- include('../partials/contributor-choice-fields', { fieldValues: passport || {}, fieldsRequired: false, showPublisher: true, fieldIdPrefix: 'passport' }) %>
+
+      <div class="passport-actions">
+        <button type="submit"><%= passport ? "Save passport" : "Create passport" %></button>
+        <a class="button-link button-link-secondary" href="/account">Cancel</a>
+      </div>
+    </form>
+
+    <% if (passport) { %>
+      <form method="post" action="/account/passport/delete" class="card" data-confirm="Remove your Artist / Producer Passport? This cannot be undone.">
+        <div class="stat-label">Remove</div>
+        <h2>Delete passport</h2>
+        <p class="small">Removes your reusable profile. Past signed sheets and studio contact lists are not changed.</p>
+        <button class="secondary-button" type="submit">Delete passport</button>
+      </form>
+    <% } %>
+
+    <% if (shares && shares.length) { %>
+      <section class="card">
+        <div class="stat-label">Recent sessions</div>
+        <h2>What you shared</h2>
+        <p class="small">A quick record of which details you approved for each sheet. Signatures stay on that agreement.</p>
+        <% shares.forEach(function(share){ %>
+          <div class="timeline-item">
+            <div class="timeline-top">
+              <div>
+                <b>Session <%= share.submissionId %></b>
+                <div class="small">Approved <%= share.approvedAt ? String(share.approvedAt).slice(0, 10) : '' %></div>
+                <div class="small">Shared: <%= (share.sharedFields || []).map(function(key){ return fieldLabels[key] || key; }).join(', ') || 'none' %></div>
+              </div>
+            </div>
+          </div>
+        <% }) %>
+      </section>
+    <% } %>
+  </div>
+  <script nonce="<%= cspNonce %>">
+    document.addEventListener('DOMContentLoaded', function () {
+      if (window.ContributorFields) ContributorFields.bindAll();
+    });
+  </script>
+</body>
+</html>

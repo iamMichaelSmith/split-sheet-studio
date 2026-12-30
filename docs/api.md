@@ -22,6 +22,8 @@ This repository now includes a JSON API layer for split-sheet workflows and plug
 - `DELETE /api/account/branding/logo`
 - `GET /api/collaborators`
 - `GET /api/collaborators/last-crew`
+- `GET /api/passport` — owner-only Artist/Producer Passport when `PASSPORTS_ENABLED=true`
+- `GET /api/passport/lookup` — always 404; same response whether a passport exists or not
 - `GET|POST /api/split-presets/:preset`
 - `GET /api/split-sheets`
 - `GET /api/split-sheets/:id`
