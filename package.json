@@ -8,6 +8,7 @@
     "dev": "node --use-system-ca server.js",
     "start": "node --use-system-ca server.js",
     "test": "node --test tests/auth-security.cjs tests/release-security.cjs tests/launch-regressions.cjs tests/email-journeys.cjs tests/analytics.cjs tests/month1-seo.cjs tests/workflow-upgrades.cjs tests/agreement-integrity.cjs tests/passports.cjs && node tests/smoke.cjs",
+    "test:browser": "node --test tests/browser-signing.cjs",
     "test:workflow": "node --test tests/workflow-upgrades.cjs",
     "test:passports": "node --test tests/passports.cjs",
     "brand:build": "node scripts/build-brand-assets.cjs",
@@ -54,5 +55,8 @@
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true
+  },
+  "devDependencies": {
+    "playwright": "^1.49.1"
   }
 }
