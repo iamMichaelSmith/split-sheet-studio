@@ -9,6 +9,7 @@
     "start": "node --use-system-ca server.js",
     "test": "node --test tests/auth-security.cjs tests/release-security.cjs tests/launch-regressions.cjs tests/email-journeys.cjs tests/analytics.cjs tests/month1-seo.cjs tests/workflow-upgrades.cjs tests/agreement-integrity.cjs tests/contribution-timeline.cjs && node tests/smoke.cjs",
     "test:contribution-timeline": "node --test tests/contribution-timeline.cjs tests/contribution-timeline-browser.cjs",
+    "test:browser": "node --test tests/browser-signing.cjs",
     "test:workflow": "node --test tests/workflow-upgrades.cjs",
     "brand:build": "node scripts/build-brand-assets.cjs",
     "n8n:build-onboarding": "node scripts/build-onboarding-workflows.cjs",
@@ -55,5 +56,8 @@
   },
   "allowScripts": {
     "better-sqlite3@12.11.1": true
+  },
+  "devDependencies": {
+    "playwright": "^1.49.1"
   }
 }

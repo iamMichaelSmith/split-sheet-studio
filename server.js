@@ -520,6 +520,8 @@ function pdfAccessTokenValid(doc, rawToken, { purpose = "final" } = {}) {
       .digest("hex");
     return constantTimeEqual(expected, parsed.signature);
   }
+  // v1 minted tokens omit epoch in the HMAC. Treat any revocation or epoch bump as invalid.
+  if (doc?.payload?.pdfAccessRevokedAt || Number(epoch) > 1) return false;
   const expectedV1 = crypto
     .createHmac("sha256", pdfLinkSecret())
     .update(`${doc.id}:${parsed.expiresAt}:${parsed.nonce}`)
@@ -1942,15 +1944,37 @@ async function sendEmail({ subject, html, text, to, attachments = [], headers = 
 }
 
 function verificationEmailHtml({ displayName, verifyUrl, expiresAt }) {
+  // Keep the href on a single short attribute and also print the URL on its own line so
+  // quoted-printable soft wraps and naive .eml scrapers are less likely to corrupt the token.
   return `<div style="font-family:Arial,sans-serif;line-height:1.55;color:#111">
     <h2 style="margin:0 0 10px">Verify your Split Sheet Studio account</h2>
     <p style="margin:0 0 12px">Hi ${escapeHtml(displayName || "there")},</p>
     <p style="margin:0 0 12px">Confirm this email address so you can recover your password and keep your account secure.</p>
-    <p style="margin:0 0 14px"><a href="${verifyUrl}">Verify your email</a></p>
+    <p style="margin:0 0 14px"><a href="${escapeHtml(verifyUrl)}">Verify your email</a></p>
+    <p style="margin:0 0 12px;word-break:break-all">If the button does not work, open this exact link:<br>${escapeHtml(verifyUrl)}</p>
     <p style="margin:0 0 12px">This link expires on ${new Date(expiresAt).toUTCString()}.</p>
     <hr style="border:none;border-top:1px solid #ddd;margin:14px 0" />
     <p style="margin:0">Split Sheet Studio<br/>Account verification</p>
   </div>`;
+}
+function plainTextName(value) {
+  return String(value || "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/[<>&"]/g, "")
+    .replace(/'/g, "")
+    .trim() || "there";
+}
+function verificationEmailText({ displayName, verifyUrl, expiresAt }) {
+  return [
+    `Hi ${plainTextName(displayName)},`,
+    "",
+    "Confirm your Split Sheet Studio email address with this link:",
+    verifyUrl,
+    "",
+    `This link expires on ${new Date(expiresAt).toUTCString()}.`,
+    "",
+    "Split Sheet Studio"
+  ].join("\n");
 }
 
 function passwordResetEmailHtml({ displayName, resetUrl, expiresAt }) {
@@ -1970,11 +1994,18 @@ async function sendVerificationEmail({ user, token, expiresAt, next = '/account'
   if (!user?.email || !token || !expiresAt) {
     return { ok: false, skipped: true, reason: "missing_verification_payload" };
   }
-  const verifyUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&next=${encodeURIComponent(safeRedirectPath(next))}`;
+  // Prefer path-form token so long query strings are less brittle in QP-encoded HTML.
+  const safeNext = safeRedirectPath(next);
+  const verifyUrl = `${baseUrl}/verify-email/${encodeURIComponent(token)}?next=${encodeURIComponent(safeNext)}`;
   const emailResult = await sendEmail({
     to: [user.email],
     subject: "Verify your Split Sheet Studio account",
     html: verificationEmailHtml({
+      displayName: user.displayName,
+      verifyUrl,
+      expiresAt
+    }),
+    text: verificationEmailText({
       displayName: user.displayName,
       verifyUrl,
       expiresAt
@@ -2941,25 +2972,9 @@ async function createSplitSheetSubmission(input, req) {
       revisionOfId: payload.revisionOfId,
       revisionOfVersion: payload.revisionOfVersion
     });
-    // Revoke prior invite/QR/PDF capabilities on the superseded document.
-    revisionSource.payload = revisionSource.payload || {};
-    for (const contributor of revisionSource.payload.contributors || []) {
-      contributor.signerToken = nanoid(22);
-      contributor.signerTokenExpiresAt = nowIso();
-    }
-    if (revisionSource.payload.sessionSignToken) {
-      revisionSource.payload.sessionSignToken = nanoid(28);
-      revisionSource.payload.sessionSignTokenExpiresAt = nowIso();
-    }
-    revokePdfAccessLinks(revisionSource);
-    appendAuditEvent(revisionSource, { type: "superseded-by-revision", revisionId: documentId });
-    if (String(revisionSource.status || "").toLowerCase() === "pending-signatures") {
-      revisionSource.status = "archived";
-      revisionSource.payload.supersededAt = nowIso();
-    }
-    revisionSource.updatedAt = nowIso();
-    await saveSubmissionRow(revisionSource);
   }
+  // Persist the replacement first. Only after it is saved do we revoke the previous document.
+  // That keeps the original usable if reservation or creation fails.
   payload.usageChargedAt = await launchStore.reserve(req.apiUser,documentId,usage.window,usage.limit);
   let saved;
   try {
@@ -2976,6 +2991,37 @@ async function createSplitSheetSubmission(input, req) {
       createdAt:nowIso(),updatedAt:nowIso(),ip:requestIp(req),userAgent:req.headers['user-agent'],
       ownerUserId:req.apiUser.id,ownerEmail:req.apiUser.email,payload});
   } catch(error) { await launchStore.release(documentId); throw error; }
+  if (revisionSource) {
+    try {
+      // Re-load so concurrent edits are not blindly overwritten with a stale copy.
+      const latestPrevious = await submissionStore.getSubmission(revisionSource.id) || revisionSource;
+      latestPrevious.payload = latestPrevious.payload || {};
+      for (const contributor of latestPrevious.payload.contributors || []) {
+        contributor.signerToken = nanoid(22);
+        contributor.signerTokenExpiresAt = nowIso();
+      }
+      if (latestPrevious.payload.sessionSignToken) {
+        latestPrevious.payload.sessionSignToken = nanoid(28);
+        latestPrevious.payload.sessionSignTokenExpiresAt = nowIso();
+      }
+      revokePdfAccessLinks(latestPrevious);
+      appendAuditEvent(latestPrevious, { type: "superseded-by-revision", revisionId: saved.id });
+      if (String(latestPrevious.status || "").toLowerCase() === "pending-signatures") {
+        latestPrevious.status = "archived";
+        latestPrevious.payload.supersededAt = nowIso();
+      }
+      latestPrevious.updatedAt = nowIso();
+      await saveSubmissionRow(latestPrevious);
+    } catch (error) {
+      console.error(`Revision ${saved.id} saved but supersession of ${revisionSource.id} failed:`, error.message || error);
+      appendAuditEvent(saved, {
+        type: "revision-supersession-pending",
+        revisionOfId: revisionSource.id,
+        error: String(error.message || error).slice(0, 240)
+      });
+      await saveSubmissionRow(saved).catch(() => {});
+    }
+  }
   await Promise.all(payload.contributors.map((contributor) => contactService.recordContact({
     email: contributor.email,
     displayName: contributor.legalName,
@@ -4669,9 +4715,9 @@ app.post("/reset-password", async (req, res) => {
     });
   }
 });
-app.get("/verify-email", publicPageLimiter, async (req, res) => {
+async function handleEmailVerification(req, res, rawToken) {
   try {
-    const token = String(req.query.token || "");
+    const token = String(rawToken || "").trim();
     const nextPath = defaultPostAuthPath(req.query.next || res.locals.signupNext, "/split-sheet");
     if (!token) {
       return res.status(400).render("auth-message", {
@@ -4704,7 +4750,9 @@ app.get("/verify-email", publicPageLimiter, async (req, res) => {
       debugLink: null
     });
   }
-});
+}
+app.get("/verify-email", publicPageLimiter, (req, res) => handleEmailVerification(req, res, req.query.token));
+app.get("/verify-email/:token", publicPageLimiter, (req, res) => handleEmailVerification(req, res, req.params.token));
 app.get("/api/split-sheets", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
   const statusFilter = String(req.query.status || "").trim().toLowerCase();
   let docs = await submissionStore.listSubmissions({
@@ -5470,22 +5518,21 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       return { alreadySigned: true, signer: currentSigner, skipSave: true };
     }
 
-    // Prevent signing as another listed contributor: email must match the slot when set.
+    // Require an explicit email confirmation on every QR signature, matching the browser form.
     const slotEmail = String(currentSigner.email || "").trim().toLowerCase();
-    if (slotEmail && email && slotEmail !== email) {
+    if (!email) {
+      validationError = { doc, signer: currentSigner, missingProfile: ["email"], slotIndex: signerIndex };
+      return { invalidInput: true, skipSave: true };
+    }
+    if (slotEmail && slotEmail !== email) {
       return {
         forbiddenSlot: true,
         message: "That email does not match the selected contributor. Choose your own slot or join as a new person before signing starts.",
         skipSave: true
       };
     }
-    if (slotEmail && !email) {
-      // Keep the listed email; form may omit it when readonly.
-    } else if (!slotEmail && email) {
+    if (!slotEmail) {
       currentSigner.email = email;
-    } else if (!slotEmail && !email) {
-      validationError = { doc, signer: currentSigner, missingProfile: ["email"], slotIndex: signerIndex };
-      return { invalidInput: true, skipSave: true };
     }
 
     try {
@@ -5770,7 +5817,23 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
     console.error(`Failed to stream final PDF from S3 for ${docJson.id}:`, error.message || error);
   }
 
-  // fallback summary packet if final not generated yet
+  const isCompletedFinal = String(docJson.status || "").toLowerCase() === "completed"
+    || Boolean(docJson.payload?.completedAt)
+    || kind === "final";
+  if (isCompletedFinal) {
+    return res.status(503).render("auth-message", {
+      title: "Final PDF temporarily unavailable",
+      message: "The signed final agreement could not be retrieved right now.",
+      details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment, or request a fresh link to the email on the sheet. Contact support if the problem continues.",
+      actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+      actionLabel: "Retry download",
+      debugLink: null,
+      supportEmail,
+      extraHtml: `<form method="post" action="/split-sheet/pdf/${encodeURIComponent(docJson.id)}/refresh-link" class="card" style="margin-top:16px"><label>Email on the split sheet<input type="email" name="email" required></label><button type="submit">Email me a fresh link</button></form>`
+    });
+  }
+
+  // Pending/incomplete docs may still serve an interim summary packet.
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", pdfContentDisposition(docJson.id, "summary", inline));
 

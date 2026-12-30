@@ -454,6 +454,14 @@ function add(prefill){
   </div>
   <div class="row"><div class="composition-field"><label class="label-required">Writer share %</label><input type="number" step="0.01" name="writerShare" required></div><div class="composition-field"><label class="label-required">Publisher share %</label><input type="number" step="0.01" name="publisherShare" required></div></div>
   <div class="row"><div class="master-field" style="display:none"><label>Master recording share %</label><input type="number" step="0.01" name="masterShare"></div><div></div></div>
+  <div class="signing-method-row" style="display:none;">
+    <label>Signing method</label>
+    <select name="signingMethod" class="signing-method-select" data-draft-ignore="true">
+      <option value="in_studio">Sign here in the studio</option>
+      <option value="invite">Invite to sign remotely</option>
+    </select>
+    <p class="small">Use “Sign here” for people present now. Invite everyone else by secure link.</p>
+  </div>
   <div class="local-signature-fields">
     <div><label>Typed signature name</label><input name="typedSignatureName" id="typed${i}" placeholder="First Last"></div>
     <div><label>Signature preview (cursive)</label><div class="typed-signature-preview" id="typedPreview${i}">First Last</div></div>
@@ -461,7 +469,7 @@ function add(prefill){
     <div class="sig-wrap"><canvas id="sig${i}" class="sig"></canvas><span class="sig-hint" id="sig${i}-hint">sign</span></div>
     <input type="hidden" id="sigData${i}" name="signatureData"><button type="button" id="clear${i}">Clear signature</button>
   </div>
-  <p class="small remote-signature-note" style="display:none;">This contributor will sign once from their secure email link.</p>
+  <p class="small remote-signature-note" style="display:none;">This contributor will sign once from their secure email link. Their in-studio signature fields stay empty on purpose.</p>
   </details>`);
   wirePad(`sig${i}`,`sigData${i}`,`clear${i}`);
 
@@ -558,19 +566,44 @@ function updateRightsFields(){
   document.getElementById('masterTotalWrap').style.display = includesMaster() ? '' : 'none';
 }
 
+function cardSigningMethod(card){
+  if(!collectByInviteEnabled()) return 'in_studio';
+  const select = card.querySelector('.signing-method-select');
+  return select && select.value === 'invite' ? 'invite' : 'in_studio';
+}
+
 function updateSignatureFields(){
-  const remote = collectByInviteEnabled();
-  document.querySelectorAll('.contributor-card').forEach((card) => {
+  const inviteMode = collectByInviteEnabled();
+  document.querySelectorAll('.contributor-card').forEach((card, index) => {
+    const methodRow = card.querySelector('.signing-method-row');
+    const select = card.querySelector('.signing-method-select');
+    if(methodRow) methodRow.style.display = inviteMode ? '' : 'none';
+    if(select && inviteMode && !select.dataset.userTouched){
+      // Default: creator/first card signs in studio; others invite remotely.
+      select.value = index === 0 ? 'in_studio' : 'invite';
+    }
+    const remote = inviteMode && cardSigningMethod(card) === 'invite';
     const local = card.querySelector('.local-signature-fields');
     const note = card.querySelector('.remote-signature-note');
     if(local) local.style.display = remote ? 'none' : '';
     if(note) note.style.display = remote ? '' : 'none';
+    // Keep signature inputs enabled (even when visually hidden) so parallel form arrays
+    // stay index-aligned with contributor cards. Disabled inputs are omitted by browsers.
     card.querySelectorAll('[name="typedSignatureName"],[name="signatureData"]').forEach((input) => {
-      input.disabled = remote;
+      input.disabled = false;
+      if(remote){
+        if(input.name === 'typedSignatureName') input.value = '';
+        if(input.name === 'signatureData') input.value = '';
+      }
     });
     card.querySelectorAll('.local-signature-fields button').forEach((button) => {
       button.disabled = remote;
     });
+    if(remote){
+      const padInput = card.querySelector('[name="signatureData"]');
+      const pad = padInput ? pads.get(padInput.id) : null;
+      if(pad){ try { pad.clear(); } catch {} }
+    }
   });
 }
 
@@ -675,11 +708,15 @@ function renderReview(){
   const songLine=document.createElement('p'); songLine.textContent=`Song: ${song}`;
   const scopeLine=document.createElement('p'); scopeLine.textContent=`Rights covered: ${scopeLabel}`;
   const list=document.createElement('ul'); review.append(songLine,scopeLine,list);
+  const cards = Array.from(document.querySelectorAll('.contributor-card'));
   for(let i=0;i<names.length;i++){
     const compositionText = includesComposition() ? `Writer ${writer[i]||0}% / Publisher ${publisher[i]||0}%` : '';
     const masterText = includesMaster() ? `${compositionText ? ' / ' : ''}Master ${master[i]||0}%` : '';
     const email = getVals('email')[i] || '';
-    const signatureText = collectByInviteEnabled() ? 'Signature: secure link' : `Typed: ${typed[i]||'missing'} - Drawn: ${drawn[i]?'yes':'no'}`;
+    const method = cards[i] ? cardSigningMethod(cards[i]) : 'in_studio';
+    const signatureText = method === 'invite'
+      ? 'Signature: secure invite link'
+      : `Typed: ${typed[i]||'missing'} - Drawn: ${drawn[i]?'yes':'no'}`;
     const row=document.createElement('li');
     row.textContent=`${names[i]||email||'(missing name)'} (${roles[i]||'role pending'}) - ${compositionText}${masterText} - ${signatureText}`;
     list.append(row);
@@ -690,11 +727,18 @@ function renderReview(){
   const p = Number(document.getElementById('publisherTotal').textContent || 0);
   const m = Number(document.getElementById('masterTotal').textContent || 0);
   const collectByInvite = collectByInviteEnabled();
-  const hasDrawn = drawn.every(Boolean) && drawn.length >= 2;
-  const hasTyped = typed.every(v=>String(v||'').trim().length>1) && typed.length>=1;
+  const studioCards = cards.filter((card) => cardSigningMethod(card) === 'in_studio');
+  const inviteCards = cards.filter((card) => cardSigningMethod(card) === 'invite');
+  const studioSignaturesReady = studioCards.every((card) => {
+    const typedName = String(card.querySelector('[name="typedSignatureName"]')?.value || '').trim();
+    const drawnSig = String(card.querySelector('[name="signatureData"]')?.value || '').trim();
+    return typedName.length > 1 && drawnSig.startsWith('data:image/');
+  });
   const checkedRecipients = getVals('email').filter(email=>email.includes('@')).length;
   const allAgree = !!document.getElementById('allAgree') && document.getElementById('allAgree').checked;
-  const signaturesReady = collectByInvite ? true : (hasDrawn && hasTyped);
+  const signaturesReady = collectByInvite
+    ? (studioCards.length ? studioSignaturesReady : true) && (inviteCards.length > 0 || studioCards.length >= 2)
+    : (studioSignaturesReady && studioCards.length >= 2);
   const compositionValid = !includesComposition() || ((Math.round(w*100)/100===100) && (Math.round(p*100)/100===100));
   const masterValid = !includesMaster() || (Math.round(m*100)/100===100);
   const requiredReady = requiredFieldsReady();
@@ -703,7 +747,15 @@ function renderReview(){
   const hint=document.getElementById('submitHint');
   if(hint){
     const invalidField = firstInvalidRequiredField();
-    hint.textContent = valid ? 'Ready to send for signatures.' : (invalidField ? `Finish required field: ${fieldLabel(invalidField)}.` : (collectByInvite ? 'Need valid 100% rights totals, at least 2 contributor emails, a recipient email, and proposal confirmation.' : 'Need valid 100% rights totals, at least 2 signed contributors, a recipient email, and agreement confirmation.'));
+    hint.textContent = valid
+      ? (collectByInvite && studioCards.length
+        ? `Ready: ${studioCards.length} in-studio signature(s) kept, ${inviteCards.length} remote invite(s).`
+        : 'Ready to send for signatures.')
+      : (invalidField
+        ? `Finish required field: ${fieldLabel(invalidField)}.`
+        : (collectByInvite
+          ? 'Need 100% rights totals, contributor emails, in-studio signatures for anyone marked “Sign here”, at least one remote invitee or two studio signers, and proposal confirmation.'
+          : 'Need valid 100% rights totals, at least 2 signed contributors, a recipient email, and agreement confirmation.'));
     hint.style.color = valid ? '#9be49b' : '#ffd48a';
   }
   return valid;
@@ -716,10 +768,10 @@ function fieldLabel(el){
 
 function firstInvalidRequiredField(){
   const form = document.getElementById('splitForm');
-  const collectByInvite = collectByInviteEnabled();
   return Array.from(form.querySelectorAll('[required]')).find((el) => {
     if(el.disabled || el.type === 'hidden') return false;
-    if(collectByInvite && INVITE_OPTIONAL_FIELDS.has(el.name)) return false;
+    const card = el.closest('.contributor-card');
+    if(card && cardSigningMethod(card) === 'invite' && INVITE_OPTIONAL_FIELDS.has(el.name)) return false;
     if(el.type === 'checkbox') return !el.checked;
     return !String(el.value || '').trim() || !el.validity.valid;
   }) || null;
@@ -748,7 +800,9 @@ function firstInvalidPeopleField(){
   }
   for(const card of cards){
     if(window.ContributorFields) ContributorFields.sync(card);
-    const requiredNames = collectByInvite
+    const method = cardSigningMethod(card);
+    // Remote invitees can finish profile on their link; in-studio signers need full details now.
+    const requiredNames = method === 'invite'
       ? ['email']
       : ['legalName','role','email','proMode','ipiMode','publisherMode'];
     for(const name of requiredNames){
@@ -756,7 +810,7 @@ function firstInvalidPeopleField(){
       if(!el || el.disabled) continue;
       if(!String(el.value || '').trim() || (el.validity && !el.validity.valid)) return el;
     }
-    if(!collectByInvite){
+    if(method === 'in_studio'){
       const proMode = String(card.querySelector('[name="proMode"]')?.value || '');
       const ipiMode = String(card.querySelector('[name="ipiMode"]')?.value || '');
       const publisherMode = String(card.querySelector('[name="publisherMode"]')?.value || '');
@@ -812,6 +866,11 @@ document.addEventListener('change', (e)=>{
   if(e.target && e.target.matches('input[name="recipientEmails"][type="checkbox"]')) renderReview();
   if(e.target && e.target.id === 'allAgree') renderReview();
   if(e.target && e.target.id === 'collectByInvite') { updateSignatureFields(); renderReview(); }
+  if(e.target && e.target.matches('.signing-method-select')) {
+    e.target.dataset.userTouched = '1';
+    updateSignatureFields();
+    renderReview();
+  }
   if(e.target && e.target.id === 'rightsScope') { updateRightsFields(); updateTotals(); }
   saveDraft();
 });
