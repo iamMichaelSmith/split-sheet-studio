@@ -16,20 +16,22 @@
   <meta name="twitter:description" content="Create music split sheets, validate ownership, collect remote signatures, and deliver final PDF records from the web or Windows VST3 plugin.">
   <meta name="twitter:image" content="<%= socialImageUrl %>">
   <meta name="theme-color" content="#171311">
-  <link rel="preload" as="image" href="/vst-contributors.webp" type="image/webp" fetchpriority="high">
   <link rel="stylesheet" href="/style.css?v=2">
-  <link rel="stylesheet" href="/premium.css?v=2">
+  <link rel="stylesheet" href="/premium.css?v=4">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.homeGraph(supportEmail)) %></script>
   <script nonce="<%= cspNonce %>" type="application/ld+json">
   {
     "@context": "https://schema.org",
     "@type": "VideoObject",
     "name": "Music Split Sheet Explained: Lock the Split with Split Sheet Studio",
-    "description": "Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.",
-    "thumbnailUrl": "https://splitsheetstudio.com/explainer-v3-poster.webp",
-    "uploadDate": "2026-12-04",
-    "duration": "PT1M1S",
-    "contentUrl": "https://splitsheetstudio.com/explainer-v3-trimmed.mp4",
+    "description": "Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, and stalled sync deals. Split Sheet Studio works on the web or inside your DAW: add the song, set contributor shares that total 100%, then review and send for signatures in the room or by invite link. Everyone gets the same signed PDF.",
+    "thumbnailUrl": [
+      "https://splitsheetstudio.com/explainer-v4-poster.webp",
+      "https://splitsheetstudio.com/explainer-v4-poster.jpg"
+    ],
+    "uploadDate": "2026-12-29",
+    "duration": "PT42S",
+    "contentUrl": "https://splitsheetstudio.com/explainer-v4.mp4",
     "embedUrl": "https://splitsheetstudio.com/",
     "inLanguage": "en-US",
     "publisher": {
@@ -37,7 +39,7 @@
       "name": "Split Sheet Studio",
       "url": "https://splitsheetstudio.com"
     },
-    "transcript": "A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money. Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF. Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house."
+    "transcript": "Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, stalled sync deals. Meet Split Sheet Studio. Use it on the web or right inside your DAW. Step one, add the song details. Step two, add your contributors and their shares. Writer and publisher totals have to hit 100%. Split evenly or auto-balance. Step three, review it and send. Sign in the room or send an invite link. Then everyone gets the same signed PDF. Lock the split. Keep the momentum. Start free at splitsheetstudio.com."
   }
   </script>
   <link rel="stylesheet" href="/plugin-skins.css">
@@ -51,36 +53,67 @@
         <div class="hero-copy">
           <div class="eyebrow"><span class="eyebrow-dot"></span> Studio paperwork, without leaving the session</div>
           <h1>Lock the split.<br><span>Keep the momentum.</span></h1>
-          <section class="hero-explainer-video" aria-labelledby="hero-explainer-title">
-            <h2 id="hero-explainer-title">Music Split Sheet Explained: Lock the Split with Split Sheet Studio</h2>
-            <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
-            <video class="hero-explainer-player" controls playsinline preload="metadata" width="1280" height="720" poster="/explainer-v3-poster.webp">
-              <source src="/explainer-v3-trimmed.mp4" type="video/mp4">
-              Your browser does not support HTML5 video. <a href="/explainer-v3-trimmed.mp4">Download the explainer video</a>.
-            </video>
-            <details class="hero-video-transcript">
-              <summary>Transcript</summary>
-              <p>A music split sheet answers one question before anyone leaves the studio: who owns this song? Skip it, and nobody agrees on the percentages. Royalties show up late. A song can get blocked from licensing. And good friends stop talking over money.</p>
-              <p>Split Sheet Studio fixes that inside your DAW, with a Windows VST3 plugin and a standalone app. Step one, Song. Add the title and the details of what you made. Step two, Contributors. Add every writer, producer and artist, then set writer, publisher and master shares. Each one has to total exactly one hundred percent. Step three, Review and Send. Collect signatures in the room, or by secure email link. Everyone gets the same final PDF.</p>
-              <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com. Three split sheets a month, on the house.</p>
-            </details>
-          </section>
+          <p class="hero-lede">Capture composition and master ownership, collect every signature, and deliver the final record before the session turns into an email chase.</p>
           <div class="hero-actions">
             <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Start free <span aria-hidden="true">→</span></a>
             <a class="premium-button premium-button-ghost" href="#plugin">Explore the plugin</a>
           </div>
-          <p class="hero-lede">Capture composition and master ownership, collect every signature, and deliver the final record before the session turns into an email chase.</p>
-          <div class="hero-proof" aria-label="Product highlights"><span>✓ Built in a working studio</span><span>✓ Remote or in-session signing</span><span>✓ Final PDF for every signer</span></div>
         </div>
-        <div class="hero-product hero-vst-preview" aria-label="Split Sheet Studio plugin contributor screen">
-          <div class="vst-hero-window">
+        <div class="hero-video" data-hero-video>
+          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
+            <source src="/explainer-v4.mp4" type="video/mp4">
+            <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
+            Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
+          </video>
+          <%# Poster already includes a play button, so the overlay is the image plus a text label only. %>
+          <button type="button" class="hero-poster hero-poster-image" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
             <picture>
-              <source type="image/webp" srcset="/vst-contributors.webp">
-              <img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributor and signature workflow" fetchpriority="high" decoding="async">
+              <source type="image/webp" srcset="/explainer-v4-poster.webp">
+              <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
             </picture>
+            <span class="hero-poster-label">Watch the 42-second demo</span>
+          </button>
+        </div>
+      </section>
+
+      <script nonce="<%= cspNonce %>">
+        (function () {
+          var stage = document.querySelector('[data-hero-video]');
+          if (!stage) return;
+          var video = stage.querySelector('video');
+          var poster = stage.querySelector('.hero-poster');
+          function reveal() {
+            poster.hidden = true;
+            video.controls = true;
+          }
+          video.controls = false;
+          poster.hidden = false;
+          poster.addEventListener('click', function () {
+            reveal();
+            video.focus();
+            var playing = video.play();
+            if (playing && playing.catch) playing.catch(function () {});
+          });
+          video.addEventListener('play', reveal);
+        })();
+      </script>
+
+      <section class="hero-explainer-video" aria-labelledby="hero-explainer-title">
+        <div class="premium-container hero-explainer-grid">
+          <div>
+            <div class="section-kicker">About the demo</div>
+            <h2 id="hero-explainer-title">Music Split Sheet Explained: Lock the Split with Split Sheet Studio</h2>
+            <div class="hero-proof" aria-label="Product highlights"><span>✓ Built in a working studio</span><span>✓ Remote or in-session signing</span><span>✓ Final PDF for every signer</span></div>
           </div>
-          <div class="vst-preview-caption"><span>NATIVE PLUGIN INTERFACE</span><strong>Windows VST3 · Standalone app</strong></div>
-          <div class="product-glow"></div>
+          <div>
+            <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
+            <details class="hero-video-transcript">
+              <summary>Transcript</summary>
+              <p>Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, stalled sync deals.</p>
+              <p>Meet Split Sheet Studio. Use it on the web or right inside your DAW. Step one, add the song details. Step two, add your contributors and their shares. Writer and publisher totals have to hit 100%. Split evenly or auto-balance. Step three, review it and send. Sign in the room or send an invite link. Then everyone gets the same signed PDF.</p>
+              <p>Lock the split. Keep the momentum. Start free at splitsheetstudio.com.</p>
+            </details>
+          </div>
         </div>
       </section>
 
@@ -91,33 +124,27 @@
           <div><div class="section-kicker">Built for real sessions</div><h2 id="reputation-title">A cleaner closeout for every kind of music team.</h2></div>
           <p>Split Sheet Studio is designed for the people who need credits, percentages, signatures, and final records handled before the collaboration gets scattered.</p>
         </div>
-        <div class="review-marquee" aria-label="Split Sheet Studio use cases">
-          <div class="review-track">
-            <article class="review-card"><p>Recording studios</p><blockquote>Close sessions with completed credits, songwriter splits, producer shares, and signed records before files leave the room.</blockquote><small>Studio workflow</small></article>
-            <article class="review-card review-card-long"><p>Producers</p><blockquote>Capture beat splits, publishing shares, master ownership, and collaborator emails while the creative details are still fresh.</blockquote><small>Producer workflow</small></article>
-            <article class="review-card"><p>Songwriters</p><blockquote>Confirm writer percentages, PRO details, publisher information, and ownership terms before the release process starts.</blockquote><small>Publishing workflow</small></article>
-            <article class="review-card review-card-long"><p>Artists</p><blockquote>Send remote signing links when every contributor is not in the same studio, then deliver the same final PDF to everyone.</blockquote><small>Remote collaboration</small></article>
-            <article class="review-card"><p>Managers</p><blockquote>Keep clean split-sheet records connected to the song so release planning, registration, and follow-up stay organized.</blockquote><small>Team management</small></article>
-            <article class="review-card review-card-long"><p>Sync licensing teams</p><blockquote>Prepare catalog records with clear ownership, contact details, signatures, and metadata before a placement opportunity appears.</blockquote><small>Licensing readiness</small></article>
-            <article class="review-card"><p>Engineers</p><blockquote>Give clients a repeatable end-of-session process without turning the room into an admin bottleneck.</blockquote><small>Session closeout</small></article>
-            <article class="review-card review-card-long"><p>Catalog admins</p><blockquote>Preserve completed PDFs, revision links, and collaborator details so rights questions can be answered later.</blockquote><small>Rights documentation</small></article>
-            <article class="review-card"><p>Recording studios</p><blockquote>Close sessions with completed credits, songwriter splits, producer shares, and signed records before files leave the room.</blockquote><small>Studio workflow</small></article>
-            <article class="review-card review-card-long"><p>Producers</p><blockquote>Capture beat splits, publishing shares, master ownership, and collaborator emails while the creative details are still fresh.</blockquote><small>Producer workflow</small></article>
-            <article class="review-card"><p>Songwriters</p><blockquote>Confirm writer percentages, PRO details, publisher information, and ownership terms before the release process starts.</blockquote><small>Publishing workflow</small></article>
-            <article class="review-card review-card-long"><p>Artists</p><blockquote>Send remote signing links when every contributor is not in the same studio, then deliver the same final PDF to everyone.</blockquote><small>Remote collaboration</small></article>
-          </div>
+        <div class="premium-container audience-grid" role="group" aria-label="Split Sheet Studio use cases">
+          <article class="review-card"><p>Recording studios</p><blockquote>Close sessions with completed credits, songwriter splits, producer shares, and signed records before files leave the room.</blockquote><small>Studio workflow</small></article>
+          <article class="review-card"><p>Producers</p><blockquote>Capture beat splits, publishing shares, master ownership, and collaborator emails while the creative details are still fresh.</blockquote><small>Producer workflow</small></article>
+          <article class="review-card"><p>Songwriters</p><blockquote>Confirm writer percentages, PRO details, publisher information, and ownership terms before the release process starts.</blockquote><small>Publishing workflow</small></article>
+          <article class="review-card"><p>Artists</p><blockquote>Send remote signing links when every contributor is not in the same studio, then deliver the same final PDF to everyone.</blockquote><small>Remote collaboration</small></article>
+          <article class="review-card"><p>Managers</p><blockquote>Keep clean split-sheet records connected to the song so release planning, registration, and follow-up stay organized.</blockquote><small>Team management</small></article>
+          <article class="review-card"><p>Sync licensing teams</p><blockquote>Prepare catalog records with clear ownership, contact details, signatures, and metadata before a placement opportunity appears.</blockquote><small>Licensing readiness</small></article>
+          <article class="review-card"><p>Engineers</p><blockquote>Give clients a repeatable end-of-session process without turning the room into an admin bottleneck.</blockquote><small>Session closeout</small></article>
+          <article class="review-card"><p>Catalog admins</p><blockquote>Preserve completed PDFs, revision links, and collaborator details so rights questions can be answered later.</blockquote><small>Rights documentation</small></article>
         </div>
       </section>
 
-      <section class="vst-screen-showcase" aria-labelledby="vst-screen-showcase-title">
+      <section class="vst-screen-showcase vst-screen-showcase-zoom" aria-labelledby="vst-screen-showcase-title">
         <div class="premium-container vst-screen-showcase-heading">
           <div><div class="section-kicker">The complete plugin workflow</div><h2 id="vst-screen-showcase-title">One session. Three focused steps.</h2></div>
           <p>Move from song details to contributors, signatures, review, and delivery without breaking the creative flow.</p>
         </div>
         <div class="vst-screen-banner" aria-label="Split Sheet Studio plugin interface screens">
-          <figure class="vst-screen-card vst-screen-card-left"><picture><source type="image/webp" srcset="/vst-song.webp"><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"></picture><figcaption>01 · Song</figcaption></figure>
-          <figure class="vst-screen-card vst-screen-card-center"><picture><source type="image/webp" srcset="/vst-contributors.webp"><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors, ownership splits, and signature screen" loading="lazy" decoding="async"></picture><figcaption>02 · Contributors</figcaption></figure>
-          <figure class="vst-screen-card vst-screen-card-right"><picture><source type="image/webp" srcset="/vst-review-send.webp"><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review, confirmations, recipients, and delivery screen" loading="lazy" decoding="async"></picture><figcaption>03 · Review &amp; Send</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-left"><a class="vst-zoom" href="/vst-song.png" data-vst-zoom><img src="/vst-song.png" width="1600" height="1214" alt="Split Sheet Studio plugin song information screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>01 · Song</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-center"><a class="vst-zoom" href="/vst-contributors.png" data-vst-zoom><img src="/vst-contributors.png" width="1600" height="1214" alt="Split Sheet Studio plugin contributors, ownership splits, and signature screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>02 · Contributors</figcaption></figure>
+          <figure class="vst-screen-card vst-screen-card-right"><a class="vst-zoom" href="/vst-review-send.png" data-vst-zoom><img src="/vst-review-send.png" width="1600" height="1214" alt="Split Sheet Studio plugin review, confirmations, recipients, and delivery screen" loading="lazy" decoding="async"><span class="vst-zoom-hint"><span aria-hidden="true">⤢</span> Enlarge</span></a><figcaption>03 · Review &amp; Send</figcaption></figure>
         </div>
       </section>
 
@@ -149,11 +176,11 @@
 
       <section class="premium-section remote-section"><div class="premium-container remote-grid"><div class="remote-visual"><div class="city-node"><i></i><strong>Studio A</strong><small>Producer signed</small></div><div class="route-line"><span>Secure invite</span></div><div class="city-node"><i></i><strong>Studio B</strong><small>Artist signs remotely</small></div></div><div><div class="section-kicker">Made for remote collaboration</div><h2>Different studios. Different states. One final agreement.</h2><p>Send each contributor a secure review link. The split stays pending until everyone confirms, with reminder emails nudging pending collaborators a few times until they sign. After the final signature, the completed packet is automatically delivered to every selected recipient.</p></div></div></section>
 
-      <section class="premium-section premium-container launch-card"><div><div class="section-kicker">Launch pricing</div><h2>Put rights clarity in every session.</h2><p>Start free with 3 split sheets sent per month. Upgrade to Creator at $7/month for 50 sheets, or Studio at $19/month for unlimited sheets, when sessions become regular. The Windows VST3 plugin and standalone app are included with both paid packages.</p></div><div class="launch-price"><span>Creator starts at</span><strong>$7/mo</strong><a class="premium-button premium-button-primary" href="/pricing"><%= stripeEnabled ? 'Choose a package' : 'View launch packages' %></a></div></section>
+      <section class="premium-section premium-container launch-card"><div><div class="section-kicker">Launch pricing</div><h2>Put rights clarity in every session.</h2><p>Start free with 3 split sheets sent per month. Upgrade to Creator at $7/month for 50 sheets, or Studio at $19/month for unlimited sheets, when sessions become regular. The Windows VST3 plugin and standalone app are included with both paid packages.</p><%- include('partials/trust-signals') %></div><div class="launch-price"><span>Creator starts at</span><strong>$7/mo</strong><a class="premium-button premium-button-primary" href="/pricing"><%= stripeEnabled ? 'Choose a package' : 'View launch packages' %></a></div></section>
 
       <section class="premium-section premium-container editorial-section"><div class="section-heading compact"><div><div class="section-kicker">The rights room</div><h2>Practical guidance for working creators.</h2></div><a class="text-link" href="<%= blogUrl %>">Read all articles →</a></div><div class="editorial-grid"><% latestPosts.forEach((post, index) => { %><article class="editorial-card <%= index === 0 ? 'editorial-featured' : '' %>"><div class="editorial-number">0<%= index + 1 %></div><div class="pill"><%= post.category %></div><h3><a href="/blog/<%= post.slug %>"><%= post.title %></a></h3><p><%= post.excerpt %></p><small><%= post.readingMinutes %> min read</small></article><% }) %></div></section>
 
-      <section id="newsletter" class="premium-section newsletter-section"><div class="premium-container newsletter-grid"><div><div class="section-kicker">The session rights list</div><h2>Useful music-rights guidance, not inbox noise.</h2><p>Get practical articles about split sheets, publishing, PRO registration, sync licensing readiness, and studio documentation.</p></div><form method="post" action="/newsletter/subscribe" class="newsletter-form"><div class="newsletter-fields"><input name="displayName" autocomplete="name" placeholder="Your name"><input type="email" name="email" autocomplete="email" placeholder="Email address" required></div><label class="newsletter-consent"><input type="checkbox" name="marketingOptIn" value="yes" required><span>I want educational emails and product updates from Split Sheet Studio. I can unsubscribe anytime. See the <a href="/legal/privacy">Privacy Policy</a>.</span></label><button class="premium-button premium-button-primary" type="submit">Join the list →</button><% if (newsletterStatus === 'subscribed') { %><p class="newsletter-message success">You’re on the list.</p><% } else if (newsletterStatus === 'consent-required') { %><p class="newsletter-message">Please check the consent box to subscribe.</p><% } else if (newsletterStatus === 'invalid-email') { %><p class="newsletter-message">Enter a valid email address.</p><% } %></form></div></section>
+      <section id="newsletter" class="premium-section newsletter-section"><div class="premium-container newsletter-grid"><div><div class="section-kicker">The session rights list</div><h2>Useful music-rights guidance, not inbox noise.</h2><p>Get practical articles about split sheets, publishing, PRO registration, sync licensing readiness, and studio documentation.</p></div><form method="post" action="/newsletter/subscribe" class="newsletter-form"><div class="newsletter-fields"><input name="displayName" autocomplete="name" placeholder="Your name" aria-label="Your name"><input type="email" name="email" autocomplete="email" placeholder="Email address" aria-label="Email address" required></div><label class="newsletter-consent"><input type="checkbox" name="marketingOptIn" value="yes" required><span>I want educational emails and product updates from Split Sheet Studio. I can unsubscribe anytime. See the <a href="/legal/privacy">Privacy Policy</a>.</span></label><button class="premium-button premium-button-primary" type="submit">Join the list →</button><% if (newsletterStatus === 'subscribed') { %><p class="newsletter-message success">You’re on the list.</p><% } else if (newsletterStatus === 'consent-required') { %><p class="newsletter-message">Please check the consent box to subscribe.</p><% } else if (newsletterStatus === 'invalid-email') { %><p class="newsletter-message">Enter a valid email address.</p><% } %></form></div></section>
 
       <section class="premium-section premium-container faq-section" id="faq">
         <div class="section-kicker">Questions</div>
@@ -162,9 +189,10 @@
       </section>
 
       <section class="final-cta premium-container"><div class="brand-mark brand-mark-cta" aria-hidden="true"><%- include('partials/brand-logo', { logoWidth: 116, logoHeight: 116, logoAlt: '', logoClass: 'brand-logo-img' }) %></div><h2>Make the agreement part of the session.</h2><p>Create your account and run the complete split-sheet workflow from browser or plugin.</p><div class="hero-actions centered"><a class="premium-button premium-button-primary" href="<%= signupUrl %>">Create account →</a><a class="premium-button premium-button-ghost" href="<%= appUrl %>">Open the app</a></div></section>
-<section class="home-featured-on" aria-label="Featured on"><p>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a> &middot; <a href="https://twelve.tools" target="_blank" rel="noopener">Twelve.tools</a> &middot; <a href="/featured">more</a></p></section>
+      <section class="home-featured-on" aria-label="Featured on"><p>Featured on <a href="https://launchtory.com/projects/splitsheetstudio" target="_blank" rel="noopener">Launchtory</a> &middot; <a href="https://twelve.tools" target="_blank" rel="noopener">Twelve.tools</a> &middot; <a href="/featured">more</a></p></section>
     </main>
     <%- include('partials/site-footer') %>
   </div>
+<%- include('partials/vst-lightbox') %>
 </body>
 </html>

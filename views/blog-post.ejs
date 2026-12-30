@@ -9,26 +9,53 @@
   <% if (post.updatedAt) { %><meta property="article:modified_time" content="<%= post.updatedAt %>"><% } %>
   <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="<%= post.seoTitle %>"><meta name="twitter:description" content="<%= post.metaDescription %>"><meta name="twitter:image" content="<%= socialImageUrl %>">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- JSON.stringify(post.structuredData).replace(/</g, "\\u003c") %></script>
-  <link rel="stylesheet" href="/style.css?v=2"><link rel="stylesheet" href="/premium.css?v=2">
+  <link rel="stylesheet" href="/style.css?v=2"><link rel="stylesheet" href="/premium.css?v=3">
   <%- include('partials/site-icons') %>
 </head>
 <body class="premium-site"><div class="premium-shell">
   <%- include('partials/site-nav') %>
   <main class="premium-container article-page">
     <%- siteSchema.breadcrumbHtml([{ name: "Home", href: "/" }, { name: "Blog", href: blogUrl }, { name: post.title }]) %>
+<%
+  const formatBlogDate = (value) => {
+    const date = new Date(value + 'T00:00:00Z');
+    return /^\d{4}-\d{2}-\d{2}$/.test(value) && !isNaN(date) ? date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : value;
+  };
+  // Label each table cell with its column heading so tables can stack on narrow screens.
+  const stackedBodyHtml = String(post.bodyHtml).replace(/<table>([\s\S]*?)<\/table>/g, (table, inner) => {
+    const head = (inner.match(/<thead>([\s\S]*?)<\/thead>/) || [])[1];
+    if (!head || /colspan|rowspan/.test(inner)) return table;
+    const labels = (head.match(/<th\b[^>]*>[\s\S]*?<\/th>/g) || []).map((cell) => cell.replace(/<[^>]+>/g, '').replace(/"/g, '&quot;').trim());
+    if (!labels.length) return table;
+    const labelled = inner
+      .replace(/<thead>/, '<thead role="rowgroup">')
+      .replace(/<tbody>/g, '<tbody role="rowgroup">')
+      .replace(/<tfoot>/g, '<tfoot role="rowgroup">')
+      .replace(/<th scope="col">/g, '<th scope="col" role="columnheader">')
+      .replace(/<tr>([\s\S]*?)<\/tr>/g, (row, cells) => {
+        let column = 0;
+        return '<tr role="row">' + cells.replace(/<(td|th)((?:\s[^>]*)?)>/g, (cell, tag, attrs) => {
+          const label = labels[column++] || '';
+          if (attrs.includes('columnheader')) return cell;
+          return '<' + tag + attrs + ' role="' + (tag === 'th' ? 'rowheader' : 'cell') + '" data-label="' + label + '">';
+        }) + '</tr>';
+      });
+    return '<table class="blog-table-stacked" role="table">' + labelled + '</table>';
+  });
+%>
     <article class="premium-article">
       <header>
         <div class="pill"><%= post.category %></div>
         <h1><%= post.title %></h1>
         <p><%= post.excerpt %></p>
-        <div class="journal-meta">
-          <span>By <%= post.author ? post.author.name : 'Split Sheet Studio' %><% if (post.author) { %> | <%= post.author.jobTitle %> at <%= post.author.organization %><% } %></span>
-          <span>Published <time datetime="<%= post.publishedAt %>"><%= post.publishedAt %></time></span>
-          <% if (post.updatedAt) { %><span>Updated <time datetime="<%= post.updatedAt %>"><%= post.updatedAt %></time></span><% } %>
+        <div class="journal-meta article-byline">
+          <span class="article-byline-author">By <%= post.author ? post.author.name : 'Split Sheet Studio' %><% if (post.author) { %> | <%= post.author.jobTitle %> at <%= post.author.organization %><% } %></span>
+          <span>Published <time datetime="<%= post.publishedAt %>"><%= formatBlogDate(post.publishedAt) %></time></span>
+          <% if (post.updatedAt) { %><span>Updated <time datetime="<%= post.updatedAt %>"><%= formatBlogDate(post.updatedAt) %></time></span><% } %>
           <span><%= post.readingMinutes %> min read</span>
         </div>
       </header>
-      <div class="blog-post-body"><%- post.bodyHtml %></div>
+      <div class="blog-post-body"><%- stackedBodyHtml %></div>
     </article>
     <% if (post.showPluginCta !== false) { %>
       <section class="blog-plugin-cta" aria-labelledby="blog-plugin-cta-title">
