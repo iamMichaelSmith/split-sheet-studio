@@ -53,7 +53,7 @@ test("later legalName edits do not change ownership checksum", () => {
   assert.equal(agreementTermsChecksum(base), agreementTermsChecksum(renamed));
 });
 
-test("grandfathered signatures without checksum still match", () => {
+test("legacy signatures without checksum match only when explicitly marked", () => {
   const payload = {
     songTitle: "Legacy",
     rightsScope: "composition",
@@ -61,7 +61,29 @@ test("grandfathered signatures without checksum still match", () => {
       { email: "a@example.com", legalName: "A", writerShare: 100, publisherShare: 100, masterShare: 0, signedAt: "2026-01-01T00:00:00.000Z" }
     ]
   };
-  assert.equal(signatureMatchesAgreement(payload.contributors[0], payload), true);
+  assert.equal(signatureMatchesAgreement(payload.contributors[0], payload), false);
+  assert.equal(signatureMatchesAgreement({
+    ...payload.contributors[0],
+    legacySignatureBinding: true
+  }, payload), true);
+  assert.equal(signatureMatchesAgreement(payload.contributors[0], {
+    ...payload,
+    legacySignatureBinding: true
+  }), true);
+});
+
+test("new signatures without checksum fail closed", () => {
+  const {
+    assertAllSignaturesMatchAgreement
+  } = require("../services/agreement-integrity");
+  const payload = {
+    songTitle: "Bound Song",
+    rightsScope: "composition",
+    contributors: [
+      { email: "a@example.com", writerShare: 100, publisherShare: 100, signedAt: "2026-12-30T00:00:00.000Z" }
+    ]
+  };
+  assert.throws(() => assertAllSignaturesMatchAgreement(payload), /signature|checksum|terms/i);
 });
 
 test("QR join is rejected after the first signature", () => {
