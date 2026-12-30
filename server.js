@@ -6166,9 +6166,13 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
   const signer = mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
+  const qrSlotIndex = (mutation.doc.payload?.contributors || []).findIndex((row) => row === signer
+    || (signer?.email && String(row.email || "").toLowerCase() === String(signer.email || "").toLowerCase() && row.signedAt === signer.signedAt));
   return res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
+    qrSessionToken: req.params.token,
+    slotIndex: qrSlotIndex >= 0 ? qrSlotIndex : requestedSlot,
     everyoneSigned,
     emailResult,
     message: mutation.alreadySigned

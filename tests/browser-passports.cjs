@@ -129,10 +129,11 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     }
     assert.ok(message, "artist verification email missing");
     const token = emailToken(message, "verify-email");
-    await page.goto(`${app.baseUrl}/verify-email/${encodeURIComponent(token)}?next=%2Faccount%2Fpassport`);
+    await page.goto(`${app.baseUrl}/verify-email?token=${encodeURIComponent(token)}&next=${encodeURIComponent("/account/passport")}`);
     await page.waitForTimeout(500);
+    assert.match(page.url(), /\/account\/passport/);
+    assert.equal(await page.locator('input[name="legalName"]').count(), 1, "passport form should load after email verification");
 
-    await page.goto(`${app.baseUrl}/account/passport`);
     await page.fill('input[name="legalName"]', "Passport Artist");
     await page.fill('input[name="stageName"]', "PASS");
     await page.fill('input[name="role"]', "Artist");
@@ -181,13 +182,29 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     await page.goto(`${app.baseUrl}/account/passport`);
     if (await page.locator('input[name="legalName"]').count()) {
       await page.fill('input[name="legalName"]', "Passport Studio");
+      await page.fill('input[name="stageName"]', "STUDIO");
       await page.fill('input[name="role"]', "Producer");
       const proMode = page.locator('select[name="proMode"]');
-      if (await proMode.count()) await proMode.selectOption({ index: 1 });
+      if (await proMode.count()) {
+        const options = await proMode.locator("option").allTextContents();
+        const hit = options.findIndex((text) => /BMI/i.test(text));
+        if (hit >= 0) await proMode.selectOption({ index: hit });
+      }
       const ipiMode = page.locator('select[name="ipiMode"]');
-      if (await ipiMode.count()) await ipiMode.selectOption({ index: 1 });
+      if (await ipiMode.count()) {
+        const options = await ipiMode.locator("option").allTextContents();
+        const hit = options.findIndex((text) => /enter/i.test(text));
+        if (hit >= 0) await ipiMode.selectOption({ index: hit });
+        await page.fill('input[name="ipi"]', "222333444");
+      }
       const publisherMode = page.locator('select[name="publisherMode"]');
-      if (await publisherMode.count()) await publisherMode.selectOption({ index: 1 });
+      if (await publisherMode.count()) {
+        const options = await publisherMode.locator("option").allTextContents();
+        const hit = options.findIndex((text) => /Named/i.test(text));
+        if (hit >= 0) await publisherMode.selectOption({ index: hit });
+        await page.fill('input[name="publisherName"]', "Studio Publishing");
+        await page.fill('input[name="publisherIpi"]', "555666777");
+      }
       await page.locator('form#passportForm button[type="submit"]').click();
       await page.waitForTimeout(600);
     }
@@ -202,6 +219,10 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     assert.equal(await fillPassport.count(), 1, "create form should offer fill-from-passport");
     await fillPassport.click();
     await page.waitForTimeout(200);
+    const filledCard = page.locator(".contributor-card").first();
+    assert.equal(await filledCard.locator('input[name="legalName"]').inputValue(), "Passport Studio");
+    assert.equal(await filledCard.locator('input[name="role"]').inputValue(), "Producer");
+    assert.equal(await filledCard.locator('input[name="ipi"]').inputValue(), "222333444");
     await page.screenshot({ path: path.join(outDir, "02-create-fill-passport.png"), fullPage: true });
 
     const cards = page.locator(".contributor-card");
@@ -274,10 +295,18 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     })).json();
     qrUrl = qr.url || null;
     if (qrUrl) {
-      await page.goto(`${qrUrl}?slot=1`);
-      await page.waitForTimeout(500);
-      assert.match(await page.locator("body").innerText(), /Use my passport|Share selected details|Confirm and sign/i);
-      await page.screenshot({ path: path.join(outDir, "02b-qr-slot-passport.png"), fullPage: true });
+      const artistContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+      const artistPage = await artistContext.newPage();
+      await artistPage.goto(`${app.baseUrl}/login`);
+      await artistPage.fill('input[name="email"]', artistEmail);
+      await artistPage.fill('input[name="password"]', artistPassword);
+      await artistPage.locator('button[type="submit"]').click();
+      await artistPage.waitForTimeout(600);
+      await artistPage.goto(`${qrUrl}?slot=1`);
+      await artistPage.waitForTimeout(500);
+      assert.match(await artistPage.locator("body").innerText(), /Share selected details for this session/i);
+      await artistPage.screenshot({ path: path.join(outDir, "02b-qr-slot-passport.png"), fullPage: true });
+      await artistContext.close();
     }
     await context.close();
   }
@@ -290,9 +319,18 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     const text = await page.locator("body").innerText();
     assert.match(text, /Use my passport/i);
     assert.doesNotMatch(text, /No passport yet|Your saved details/i);
+    assert.doesNotMatch(text, /111222333|Passport Publishing|mgr@passport\.example/);
+    assert.equal(await page.locator('input[name="stageName"]').inputValue(), "");
     const resumeForm = page.locator('form[action*="passport-resume"]');
     assert.equal(await resumeForm.count(), 1);
     await page.screenshot({ path: path.join(outDir, "03-signed-out-invite-passport.png"), fullPage: true });
+    if (qrUrl) {
+      await page.goto(`${qrUrl}?slot=1`);
+      await page.waitForTimeout(400);
+      const qrSignedOut = await page.locator("body").innerText();
+      assert.match(qrSignedOut, /Use my passport/i);
+      assert.doesNotMatch(qrSignedOut, /No passport yet|Your saved details/i);
+    }
     await context.close();
   }
 
@@ -312,6 +350,14 @@ test("Chromium native forms: passport manage, share, and sign with CSRF", async 
     await page.waitForTimeout(900);
     assert.match(page.url(), new RegExp(`/split-sheet/sign/${sheetId}/`));
     assert.match(await page.locator("body").innerText(), /Share selected details for this session/i);
+
+    if (qrUrl) {
+      await page.goto(`${qrUrl}?slot=1`);
+      await page.waitForTimeout(400);
+      assert.match(await page.locator("body").innerText(), /Share selected details for this session/i);
+      await page.goto(`${app.baseUrl}/split-sheet/sign/${sheetId}/${inviteToken}`);
+      await page.waitForTimeout(400);
+    }
 
     // Sensitive fields should not be pre-checked
     const phoneBox = page.locator('input[type="checkbox"][value="phone"]');

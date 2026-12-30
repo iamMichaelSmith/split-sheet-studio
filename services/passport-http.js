@@ -325,11 +325,21 @@ function mountPassportRoutes(app, deps = {}) {
     async (req, res) => {
       const submissionId = String(req.body.submissionId || "").trim();
       const signerToken = String(req.body.signerToken || "").trim();
-      if (!submissionId || !signerToken) {
+      const sessionToken = String(req.body.sessionToken || "").trim();
+      const slotIndex = Number(req.body.slotIndex);
+      if (!submissionId || (!signerToken && !(sessionToken && Number.isInteger(slotIndex)))) {
         return res.redirect("/account/passport?notice=missing");
       }
       const doc = await loadSubmission(submissionId);
-      const signer = (doc?.payload?.contributors || []).find((row) => row.signerToken === signerToken);
+      let signer = null;
+      if (signerToken) {
+        signer = (doc?.payload?.contributors || []).find((row) => row.signerToken === signerToken) || null;
+      } else if (
+        typeof deps.sessionTokensEqual === "function"
+        && deps.sessionTokensEqual(doc?.payload?.sessionSignToken, sessionToken)
+      ) {
+        signer = doc?.payload?.contributors?.[slotIndex] || null;
+      }
       if (!doc || !signer?.signedAt) {
         return res.redirect("/account/passport?notice=missing");
       }
@@ -629,6 +639,10 @@ function mountPassportRoutes(app, deps = {}) {
         } catch (error) {
           return { immutable: true, message: error.message, skipSave: true };
         }
+        if (typeof deps.sessionTokensEqual === "function"
+          && !deps.sessionTokensEqual(doc.payload?.sessionSignToken, req.params.token)) {
+          return { invalidToken: true, skipSave: true };
+        }
         if (isPast(doc.payload?.sessionSignTokenExpiresAt)) return { expired: true, skipSave: true };
         const current = doc.payload?.contributors?.[slotIndex];
         if (!current) return { invalidToken: true, skipSave: true };
@@ -639,15 +653,39 @@ function mountPassportRoutes(app, deps = {}) {
         return { shared: true };
       });
 
-      if (mutation.shared) {
-        await passportService.recordShareGrant({
-          ownerUserId: req.webUser.id,
-          submissionId: invitation.id,
-          recipientOwnerUserId: invitation.ownerUserId || null,
-          sharedFields: prepared.sharedFields,
-          passportId: prepared.passport.id
+      if (mutation.immutable) {
+        return res.status(409).render("auth-message", {
+          title: "Split sheet locked",
+          message: mutation.message || "This split sheet can no longer be changed.",
+          details: "Ask the session host for a revision if ownership needs to change.",
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null
         });
       }
+      if (mutation.expired) {
+        return res.status(410).render("auth-message", {
+          title: "QR sign link expired",
+          message: "This studio QR code has expired.",
+          details: `Ask the session host to refresh the QR code. Submission ID: ${invitation.id}`,
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null
+        });
+      }
+      if (!mutation.shared) {
+        return res.redirect(
+          `/split-sheet/qr/${encodeURIComponent(req.params.id)}/${encodeURIComponent(req.params.token)}?slot=${slotIndex}`
+        );
+      }
+
+      await passportService.recordShareGrant({
+        ownerUserId: req.webUser.id,
+        submissionId: invitation.id,
+        recipientOwnerUserId: invitation.ownerUserId || null,
+        sharedFields: prepared.sharedFields,
+        passportId: prepared.passport.id
+      });
       return res.redirect(
         `/split-sheet/qr/${encodeURIComponent(req.params.id)}/${encodeURIComponent(req.params.token)}?slot=${slotIndex}&passport=shared`
       );
@@ -665,9 +703,21 @@ function mountPassportRoutes(app, deps = {}) {
         && !deps.sessionTokensEqual(invitation.payload?.sessionSignToken, req.params.token)) {
         return res.status(404).send("Invalid QR sign link");
       }
+      try {
+        assertDocumentMutable(invitation);
+      } catch (error) {
+        return res.status(409).render("auth-message", {
+          title: "Split sheet locked",
+          message: error.message || "This split sheet can no longer be changed.",
+          details: "Ask the session host for a revision if ownership needs to change.",
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null
+        });
+      }
       const slotIndex = Number(req.body.slotIndex);
       stashResume(req, {
-        kind: "share",
+        kind: String(req.body.intent || "share").trim() === "save" ? "save_from_signature" : "share",
         mode: "qr",
         submissionId: invitation.id,
         sessionToken: req.params.token,

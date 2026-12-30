@@ -3,17 +3,32 @@
     <div class="stat-label">Next session</div>
     <h2>Save these details to your passport?</h2>
     <p class="small">Keep your name, PRO, IPI, and publisher info ready for the next session. You still choose what to share each time, and this sheet’s signature stays here.</p>
-    <% if (typeof webUser !== 'undefined' && webUser && webUser.id) { %>
+    <% const canSaveFromInvite = Boolean(signer && signer.signerToken); %>
+    <% const canSaveFromQr = Boolean(typeof qrSessionToken !== 'undefined' && qrSessionToken && typeof slotIndex !== 'undefined'); %>
+    <% if (typeof webUser !== 'undefined' && webUser && webUser.id && (canSaveFromInvite || canSaveFromQr)) { %>
       <form method="post" action="/account/passport/save-from-signature">
         <input type="hidden" name="submissionId" value="<%= doc.id %>">
-        <input type="hidden" name="signerToken" value="<%= signer.signerToken %>">
+        <% if (canSaveFromInvite) { %>
+          <input type="hidden" name="signerToken" value="<%= signer.signerToken %>">
+        <% } else { %>
+          <input type="hidden" name="sessionToken" value="<%= qrSessionToken %>">
+          <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
+        <% } %>
         <button type="submit">Save to my passport</button>
         <a class="button-link button-link-secondary" href="/account/passport">Open passport</a>
       </form>
-    <% } else if (signer && signer.signerToken) { %>
+    <% } else if (canSaveFromInvite) { %>
       <p class="small">Sign in with this invite email to save a passport for next time.</p>
       <form method="post" action="/split-sheet/sign/<%= doc.id %>/<%= signer.signerToken %>/passport-resume" class="passport-share-form">
         <input type="hidden" name="intent" value="save">
+        <button type="submit" name="auth" value="signup">Create free account</button>
+        <button type="submit" name="auth" value="login" class="secondary-button">Sign in</button>
+      </form>
+    <% } else if (canSaveFromQr) { %>
+      <p class="small">Sign in with the email on this QR slot to save a passport for next time.</p>
+      <form method="post" action="/split-sheet/qr/<%= doc.id %>/<%= qrSessionToken %>/passport-resume" class="passport-share-form">
+        <input type="hidden" name="intent" value="save">
+        <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
         <button type="submit" name="auth" value="signup">Create free account</button>
         <button type="submit" name="auth" value="login" class="secondary-button">Sign in</button>
       </form>

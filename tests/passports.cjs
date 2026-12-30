@@ -439,4 +439,187 @@ test('passport HTTP: feature flag, CSRF forms, share approval, no email enumerat
     // Let fire-and-forget mail / collaborator notify settle before suite teardown closes SMTP.
     await new Promise((resolve) => setTimeout(resolve, 200));
   });
+
+  await suite.test('save-from-signature merges, archived shares fail, and save resume keeps context', async () => {
+    const phoneSave = await form('/account/passport', {
+      legalName: 'Kai Rivers',
+      stageName: 'KAI',
+      role: 'Artist',
+      phone: '555-0142',
+      proMode: 'BMI',
+      ipiMode: 'Entered',
+      ipi: '123456789',
+      publisherMode: 'Named',
+      publisherName: 'Rivers Publishing',
+      publisherIpi: '987654321',
+      managementContact: 'team@kai.example',
+      preferredCredits: 'Kai Rivers'
+    }, artist.cookie);
+    assert.equal(phoneSave.status, 302, await phoneSave.text());
+
+    const created = await json('/api/split-sheets', {
+      method: 'POST',
+      token: studio.accessToken,
+      status: 201,
+      body: {
+        songTitle: 'Passport Merge Archive',
+        date: '2026-03-30',
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          {
+            legalName: 'Kai Rivers',
+            role: 'Artist',
+            email: artistEmail,
+            writerShare: 50,
+            publisherShare: 50
+          },
+          {
+            legalName: 'Studio Host',
+            role: 'Producer',
+            email: studioEmail,
+            writerShare: 50,
+            publisherShare: 50
+          }
+        ]
+      }
+    });
+    const sheetId = created.result.splitSheet.id;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const inviteMail = [...mail.messages].reverse().find((message) => {
+      const recipients = (message.recipients || []).map((email) => String(email || '').toLowerCase());
+      return recipients.includes(artistEmail) && String(message.raw || '').includes(`/split-sheet/sign/${sheetId}/`);
+    });
+    assert.ok(inviteMail, 'artist invite email should be captured');
+    const decodedInvite = String(inviteMail.raw || '').replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    const tokenMatch = decodedInvite.match(new RegExp(`/split-sheet/sign/${sheetId}/([^"'\\s<>]+)`));
+    assert.ok(tokenMatch, 'invite token should be emailed');
+    const signerToken = tokenMatch[1];
+
+    const shareOnOpen = await fetch(`${app.baseUrl}/split-sheet/sign/${sheetId}/${signerToken}/passport-share`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: app.baseUrl,
+        cookie: artist.cookie
+      },
+      body: new URLSearchParams({ shareField: 'legalName' })
+    });
+    assert.equal(shareOnOpen.status, 302);
+    const sharesAfterOpen = await (await fetch(`${app.baseUrl}/account/passport`, { headers: { cookie: artist.cookie } })).text();
+    const grantMentions = (html) => (html.match(new RegExp(sheetId, 'g')) || []).length;
+    assert.ok(grantMentions(sharesAfterOpen) >= 1, 'successful share should appear in the owner share history');
+
+    const archive = await form(`/account/split-sheets/${sheetId}/archive`, {}, studio.cookie);
+    assert.equal(archive.status, 302);
+    const blockedShare = await fetch(`${app.baseUrl}/split-sheet/sign/${sheetId}/${signerToken}/passport-share`, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: {
+        'content-type': 'application/x-www-form-urlencoded',
+        origin: app.baseUrl,
+        cookie: artist.cookie
+      },
+      body: new URLSearchParams({ shareField: 'stageName' })
+    });
+    assert.equal(blockedShare.status, 409);
+    const sharesAfterBlocked = await (await fetch(`${app.baseUrl}/account/passport`, { headers: { cookie: artist.cookie } })).text();
+    assert.equal(grantMentions(sharesAfterBlocked), grantMentions(sharesAfterOpen), 'failed share must not record another grant');
+
+    const createdOpen = await json('/api/split-sheets', {
+      method: 'POST',
+      token: studio.accessToken,
+      status: 201,
+      body: {
+        songTitle: 'Passport Merge Save',
+        date: '2026-03-30',
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        contributors: [
+          {
+            legalName: 'Kai Rivers',
+            role: 'Artist',
+            email: artistEmail,
+            writerShare: 50,
+            publisherShare: 50
+          },
+          {
+            legalName: 'Studio Host',
+            role: 'Producer',
+            email: studioEmail,
+            writerShare: 50,
+            publisherShare: 50
+          }
+        ]
+      }
+    });
+    const openSheetId = createdOpen.result.splitSheet.id;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const openMail = [...mail.messages].reverse().find((message) => {
+      const recipients = (message.recipients || []).map((email) => String(email || '').toLowerCase());
+      return recipients.includes(artistEmail) && String(message.raw || '').includes(`/split-sheet/sign/${openSheetId}/`);
+    });
+    const openDecoded = String(openMail.raw || '').replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    const openToken = openDecoded.match(new RegExp(`/split-sheet/sign/${openSheetId}/([^"'\\s<>]+)`))[1];
+    const openPage = await fetch(`${app.baseUrl}/split-sheet/sign/${openSheetId}/${openToken}`);
+    const openHtml = await openPage.text();
+    const checksumMatch = openHtml.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+      || openHtml.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+    assert.ok(checksumMatch);
+
+    const signed = await form(`/split-sheet/sign/${openSheetId}/${openToken}`, {
+      legalName: 'Kai Rivers',
+      stageName: 'KAI',
+      role: 'Artist',
+      proMode: 'BMI',
+      pro: 'BMI',
+      ipiMode: 'Entered',
+      ipi: '123456789',
+      publisherMode: 'Named',
+      publisherName: 'Rivers Publishing',
+      publisherIpi: '987654321',
+      typedSignatureName: 'Kai Rivers',
+      signatureData: signature,
+      agreeToSplits: 'yes',
+      agreementTermsChecksum: checksumMatch[1]
+    });
+    assert.ok([200, 302].includes(signed.status), await signed.text());
+
+    const mergeSave = await form('/account/passport/save-from-signature', {
+      submissionId: openSheetId,
+      signerToken: openToken
+    }, artist.cookie);
+    assert.equal(mergeSave.status, 302);
+    const owned = await json('/api/passport', { token: artist.accessToken });
+    assert.equal(owned.result.passport.phone, '555-0142', 'merge keeps passport fields the sign form left blank');
+    assert.equal(owned.result.passport.managementContact, 'team@kai.example');
+
+    const saveResume = await form(`/split-sheet/sign/${openSheetId}/${openToken}/passport-resume`, {
+      intent: 'save',
+      auth: 'login'
+    });
+    assert.equal(saveResume.status, 302);
+    const saveResumeLocation = saveResume.headers.get('location') || '';
+    assert.match(saveResumeLocation, /\/login\?next=/);
+    assert.match(saveResumeLocation, /passport-resume/);
+    assert.doesNotMatch(saveResumeLocation, new RegExp(openToken.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+    const resumeCookie = cookieFrom(saveResume);
+    const login = await form('/login', {
+      email: artistEmail,
+      password,
+      next: '/account/passport-resume'
+    }, resumeCookie);
+    assert.equal(login.status, 302);
+    assert.match(login.headers.get('location') || '', /passport-resume/);
+    const resumed = await fetch(`${app.baseUrl}/account/passport-resume`, {
+      redirect: 'manual',
+      headers: { cookie: cookieFrom(login) || resumeCookie }
+    });
+    assert.equal(resumed.status, 302);
+    assert.match(resumed.headers.get('location') || '', /saved_from_signature/);
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  });
 });
