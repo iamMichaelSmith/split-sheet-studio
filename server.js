@@ -1657,7 +1657,12 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
   const payload = docJson.payload || {};
   const contributors = payload.contributors || [];
   const totals = splitTotals(contributors);
-  const auditChecksum = checksumFor(docJson);
+  // Final PDFs must print the stored record checksum. Recomputing after auditChecksum
+  // (and related fields) are saved would hash a different payload and mismatch verification.
+  const recordedChecksum = String(payload.auditChecksum || "").trim();
+  const auditChecksum = (!options.pendingSummary && recordedChecksum)
+    ? recordedChecksum
+    : checksumFor(docJson);
   const packetLabel = options.pendingSummary ? "Signature Packet Summary" : "Final Executed Split Sheet";
   const branding = options.branding || {};
   const verificationUrl = verificationUrlFor(docJson, baseUrl);
@@ -2610,14 +2615,46 @@ function revisionIsAbandonedOrExpired(revision) {
   return false;
 }
 
-async function resolveBlockingActiveRevision(sourceDoc) {
-  const activeId = String(sourceDoc?.payload?.activeRevisionId || "").trim();
-  if (!activeId) return null;
-  const revision = await loadSubmission(activeId);
-  if (revisionIsAbandonedOrExpired(revision)) {
-    return { stale: true, revision };
+function retireStaleRevisionDocument(revision, { reason = "expired" } = {}) {
+  if (!revision || revision.type !== "split-sheet") return revision;
+  const status = String(revision.status || "").toLowerCase();
+  if (status === "archived" || status === "deleted" || status === "completed") return revision;
+  revision.payload = revision.payload || {};
+  const previousStatus = revision.status;
+  revision.status = "archived";
+  revision.payload.revisionAbandonedAt = revision.payload.revisionAbandonedAt || nowIso();
+  revision.payload.archivedAt = revision.payload.archivedAt || nowIso();
+  revision.payload.archivedFromStatus = revision.payload.archivedFromStatus || previousStatus;
+  revision.payload.revisionAuthorityNote = reason === "replaced"
+    ? "This revision expired or was replaced by a newer revision. Signers should use the current revision invite or QR links only."
+    : "This revision has expired and can no longer be signed. Ask the owner to create a fresh revision if ownership still needs to change.";
+  for (const contributor of revision.payload.contributors || []) {
+    contributor.signerToken = nanoid(22);
+    contributor.signerTokenExpiresAt = nowIso();
   }
-  return { stale: false, revision };
+  if (revision.payload.sessionSignToken) {
+    revision.payload.sessionSignToken = nanoid(28);
+    revision.payload.sessionSignTokenExpiresAt = nowIso();
+  }
+  revokePdfAccessLinks(revision);
+  appendAuditEvent(revision, { type: "revision-retired", reason });
+  revision.updatedAt = nowIso();
+  return revision;
+}
+
+async function clearActiveRevisionPointer(doc, revisionId) {
+  if (!doc || doc.type !== "split-sheet") return null;
+  doc.payload = doc.payload || {};
+  if (String(doc.payload.activeRevisionId || "") !== String(revisionId || "")) return null;
+  const expectedUpdatedAt = doc.updatedAt;
+  doc.payload.activeRevisionId = null;
+  if (String(doc.status || "").toLowerCase() === "completed") {
+    doc.payload.revisionAuthorityNote = "This completed agreement is the authoritative signed record.";
+  }
+  appendAuditEvent(doc, { type: "active-revision-cleared", revisionId });
+  doc.updatedAt = nowIso();
+  const saved = await saveSubmissionIfUnchanged(doc, expectedUpdatedAt);
+  return saved || (await loadSubmission(doc.id));
 }
 
 async function archiveSupersededSourceIfRevisionComplete(doc) {
@@ -2659,22 +2696,6 @@ async function archiveSupersededSourceIfRevisionComplete(doc) {
     currentId = String(previous.payload?.revisionOfId || "").trim();
   }
   return archived;
-}
-
-async function markDocumentCompleted(doc, { via = "signature" } = {}) {
-  doc.payload = doc.payload || {};
-  stripClientLegacyBindingMarkers(doc.payload);
-  stampAgreementBinding(doc.payload);
-  doc.status = "completed";
-  doc.payload.allPartiesAgree = true;
-  doc.payload.completedAt = doc.payload.completedAt || nowIso();
-  doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
-  ensurePdfAccessToken(doc);
-  appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: (doc.payload.contributors || []).length, via });
-  doc.updatedAt = nowIso();
-  await saveSubmissionRow(doc);
-  await archiveSupersededSourceIfRevisionComplete(doc);
-  return doc;
 }
 
 async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Completed", subjectPrefix = "Completed Split Sheet", auditType = "completion-email-sent" } = {}) {
@@ -3156,8 +3177,15 @@ async function createSplitSheetSubmission(input, req) {
             error.code = "REVISION_IN_PROGRESS";
             throw error;
           }
+          // Expired/stale revisions stop blocking create, but must be retired so they cannot still be signed.
+          if (activeRevision && revisionIsAbandonedOrExpired(activeRevision)) {
+            retireStaleRevisionDocument(activeRevision, { reason: "replaced" });
+            await tx.saveSubmission(activeRevision);
+          }
           latestPrevious.payload = latestPrevious.payload || {};
-          latestPrevious.payload.activeRevisionId = null;
+          if (latestPrevious.payload.activeRevisionId === activeId) {
+            latestPrevious.payload.activeRevisionId = null;
+          }
         }
         const replacementStatus = collectByInvite ? "pending-signatures" : "completed";
         const replacement = draft
@@ -3347,11 +3375,9 @@ async function createSplitSheetSubmission(input, req) {
     saved.updatedAt = nowIso();
     await saveSubmissionRow(saved);
     // Archive superseded sources at completion time, before PDF/email side effects.
+    // Generate the final PDF once inside sendCompletedSplitSheetPacket so the printed
+    // record checksum matches the stored auditChecksum.
     await archiveSupersededSourceIfRevisionComplete(saved);
-    const { auditChecksum } = await generateFinalSplitPdf(saved);
-    if (!saved.payload.auditChecksum) saved.payload.auditChecksum = auditChecksum;
-    saved.updatedAt = nowIso();
-    await saveSubmissionRow(saved);
     await saveApprovedCollaboratorsFromCompletedSplit(saved);
     ({ emailResult } = await sendCompletedSplitSheetPacket(saved, {
       title: "Split Sheet Completed",
@@ -4726,18 +4752,38 @@ app.post("/account/split-sheets/:id/abandon-revision", requireWebAuth, async (re
     });
   }
 
+  async function clearPointersForRevision(revisionId) {
+    await clearActiveRevisionPointer(source, revisionId);
+    const rootId = String(
+      revision?.payload?.revisionRootId
+      || source?.payload?.revisionRootId
+      || source?.payload?.revisionOfId
+      || ""
+    ).trim();
+    if (rootId && rootId !== source.id && rootId !== revisionId) {
+      const root = await loadSubmission(rootId);
+      if (root && String(root.status || "").toLowerCase() === "completed") {
+        await clearActiveRevisionPointer(root, revisionId);
+      }
+    }
+  }
+
   if (!revision || revisionIsAbandonedOrExpired(revision)
     || !["pending-signatures", "draft"].includes(String(revision.status || "").toLowerCase())) {
-    source.payload = source.payload || {};
-    source.payload.activeRevisionId = null;
-    source.payload.revisionAuthorityNote = String(source.status || "").toLowerCase() === "completed"
-      ? "This completed agreement is the authoritative signed record."
-      : source.payload.revisionAuthorityNote;
-    source.updatedAt = nowIso();
-    await saveSubmissionRow(source);
+    // Only clear the pointer when it still names this revision (never a different active one).
+    if (revision?.id) {
+      if (revisionIsAbandonedOrExpired(revision)
+        && !["archived", "deleted", "completed"].includes(String(revision.status || "").toLowerCase())) {
+        const expectedRevisionUpdatedAt = revision.updatedAt;
+        retireStaleRevisionDocument(revision, { reason: "expired" });
+        await saveSubmissionIfUnchanged(revision, expectedRevisionUpdatedAt);
+      }
+      await clearPointersForRevision(revision.id);
+    }
     return res.redirect("/account?tab=vault&vault=revision-cleared");
   }
 
+  const expectedRevisionUpdatedAt = revision.updatedAt;
   revision.payload = revision.payload || {};
   revision.status = "archived";
   revision.payload.revisionAbandonedAt = nowIso();
@@ -4747,18 +4793,20 @@ app.post("/account/split-sheets/:id/abandon-revision", requireWebAuth, async (re
   revokePdfAccessLinks(revision);
   appendAuditEvent(revision, { type: "revision-abandoned", sourceId: source.id });
   revision.updatedAt = nowIso();
-  await saveSubmissionRow(revision);
+  const savedRevision = await saveSubmissionIfUnchanged(revision, expectedRevisionUpdatedAt);
+  if (!savedRevision) {
+    return res.status(409).render("auth-message", {
+      title: "Revision changed",
+      message: "This revision changed while it was being abandoned. Reload the vault and try again.",
+      details: "Another signature or revision update may have landed first.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
 
-  source.payload = source.payload || {};
-  if (source.payload.activeRevisionId === revision.id) {
-    source.payload.activeRevisionId = null;
-  }
-  if (String(source.status || "").toLowerCase() === "completed") {
-    source.payload.revisionAuthorityNote = "This completed agreement is the authoritative signed record.";
-  }
-  appendAuditEvent(source, { type: "active-revision-abandoned", revisionId: revision.id });
-  source.updatedAt = nowIso();
-  await saveSubmissionRow(source);
+  await clearPointersForRevision(revision.id);
   return res.redirect("/account?tab=vault&vault=revision-abandoned");
 });
 app.post("/account/split-sheets/:id/archive", requireWebAuth, async (req, res) => {
@@ -5360,6 +5408,17 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
   const signer = (doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token);
   if (!signer) return res.status(404).send("Invalid sign link");
   if (requireSignerAccount(req, res, signer)) return;
+  if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+    return res.status(410).render("auth-message", {
+      title: "Revision unavailable",
+      message: "This revision has expired or was abandoned and can no longer be signed.",
+      details: "Ask the split-sheet owner to create a fresh revision if ownership still needs to change.",
+      actionHref: "/",
+      actionLabel: "Return home",
+      debugLink: null,
+      supportEmail
+    });
+  }
 
   if (signer.signedAt) {
     return res.render("split-sign-success", signerSuccessRenderModel(req, {
@@ -5499,6 +5558,14 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   let validationError = null;
   const mutation = await updateSubmissionWithRetry(req.params.id, async (doc) => {
     if (doc.type !== "split-sheet") return { wrongType: true, skipSave: true };
+    if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+      return {
+        immutable: true,
+        message: "This revision has expired or was abandoned and can no longer be signed. Ask the owner for a fresh revision link.",
+        code: "REVISION_EXPIRED",
+        skipSave: true
+      };
+    }
     const contributors = doc.payload?.contributors || [];
     const signerIndex = contributors.findIndex((c) => c.signerToken === req.params.token);
     if (signerIndex < 0) return { invalidToken: true, skipSave: true };
@@ -5662,6 +5729,17 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
   if (!sessionTokensEqual(doc.payload?.sessionSignToken, req.params.token)) {
     return res.status(404).send("Invalid QR sign link");
   }
+  if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+    return res.status(410).render("auth-message", {
+      title: "Revision unavailable",
+      message: "This revision has expired or was abandoned and can no longer be signed.",
+      details: "Ask the session host to create a fresh revision from the completed agreement.",
+      actionHref: "/",
+      actionLabel: "Return home",
+      debugLink: null,
+      supportEmail
+    });
+  }
   if (isPast(doc.payload.sessionSignTokenExpiresAt)) {
     return res.status(410).render("auth-message", {
       title: "QR sign link expired",
@@ -5788,6 +5866,13 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
     }
     if (isPast(doc.payload.sessionSignTokenExpiresAt)) {
       return { expired: true, doc, skipSave: true };
+    }
+    if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+      return {
+        immutable: true,
+        message: "This revision has expired or was abandoned and can no longer be signed. Ask the owner for a fresh revision.",
+        skipSave: true
+      };
     }
     try {
       assertDocumentMutable(doc);

@@ -29,6 +29,46 @@ async function startRevisionApp(overrides = {}) {
   return app;
 }
 
+function extractPdfPlainText(buffer) {
+  const zlib = require("node:zlib");
+  const raw = Buffer.from(buffer).toString("binary");
+  const bodies = [];
+  const re = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = re.exec(raw))) {
+    const body = Buffer.from(match[1], "binary");
+    try {
+      bodies.push(zlib.inflateSync(body).toString("latin1"));
+    } catch {
+      bodies.push(body.toString("latin1"));
+    }
+  }
+  if (!bodies.length) bodies.push(Buffer.from(buffer).toString("latin1"));
+  const pieces = [];
+  for (const body of bodies) {
+    for (const hex of body.matchAll(/<([0-9A-Fa-f]+)>/g)) {
+      let decoded = "";
+      for (let i = 0; i < hex[1].length; i += 2) {
+        decoded += String.fromCharCode(parseInt(hex[1].slice(i, i + 2), 16));
+      }
+      pieces.push(decoded);
+    }
+  }
+  return pieces.join("");
+}
+
+function assertPdfChecksumMatchesRecord(pdfBuffer, recordedChecksum) {
+  assert.ok(recordedChecksum && /^[a-f0-9]{64}$/i.test(recordedChecksum), "recorded auditChecksum required");
+  const text = extractPdfPlainText(pdfBuffer);
+  assert.match(text, /Record checksum/i);
+  assert.ok(
+    text.toLowerCase().includes(String(recordedChecksum).toLowerCase()),
+    "delivered PDF must print the stored auditChecksum"
+  );
+  const printed = [...text.toLowerCase().matchAll(/[a-f0-9]{64}/g)].map((row) => row[0]);
+  assert.ok(printed.includes(String(recordedChecksum).toLowerCase()), `printed checksums=${printed.join(",")}`);
+}
+
 async function seedLegacyUnboundSignatures(app, sheetId) {
   // Drop binding stamps to simulate a pre-release pending sheet that already has one signature.
   if (USE_POSTGRES) {
@@ -856,7 +896,7 @@ test("contributor account claim surfaces the signed sheet in the vault", async (
   }
 });
 
-test("PDF regenerate keeps a recorded auditChecksum", async () => {
+test("final PDF printed checksum matches stored auditChecksum for in-studio, invite, and regen", async () => {
   const mail = await startSmtpSink();
   const app = await startRevisionApp({
     ...mail.environment,
@@ -868,11 +908,13 @@ test("PDF regenerate keeps a recorded auditChecksum", async () => {
   });
   try {
     const token = await login(app.baseUrl, "checksum-owner@example.test", "Checksum-Owner-Password-123!");
-    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+
+    // In-studio completion (previously generated the PDF twice).
+    const inStudio = await fetch(`${app.baseUrl}/api/split-sheets`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
       body: JSON.stringify({
-        songTitle: "Checksum Song",
+        songTitle: "Checksum In Studio",
         date: "2026-12-30",
         allPartiesAgree: true,
         collectSignaturesByInvite: false,
@@ -898,21 +940,347 @@ test("PDF regenerate keeps a recorded auditChecksum", async () => {
         ]
       })
     });
-    const sheet = JSON.parse(await created.text()).splitSheet;
-    const before = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+    const inStudioBody = await inStudio.text();
+    assert.equal(inStudio.status, 201, inStudioBody.slice(0, 300));
+    const inStudioSheet = JSON.parse(inStudioBody).splitSheet;
+    const inStudioDetail = await (await fetch(`${app.baseUrl}/api/split-sheets/${inStudioSheet.id}`, {
       headers: { authorization: `Bearer ${token}` }
     })).json();
-    const recorded = before.splitSheet.payload.auditChecksum;
-    assert.ok(recorded);
-    const pdfPath = path.join(app.directory, "pdfs", `split-sheet-${sheet.id}-final.pdf`);
-    fs.unlinkSync(pdfPath);
-    const epoch = String(before.splitSheet.payload.pdfLinkEpoch || "1");
-    const downloadToken = mintV2Token(sheet.id, epoch);
-    assert.equal((await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}?token=${encodeURIComponent(downloadToken)}`)).status, 200);
-    const after = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheet.id}`, {
+    const inStudioChecksum = inStudioDetail.splitSheet.payload.auditChecksum;
+    const inStudioPdfPath = path.join(app.directory, "pdfs", `split-sheet-${inStudioSheet.id}-final.pdf`);
+    assert.ok(fs.existsSync(inStudioPdfPath));
+    assertPdfChecksumMatchesRecord(fs.readFileSync(inStudioPdfPath), inStudioChecksum);
+
+    // Invite completion path.
+    const invited = await createInviteSheet(app.baseUrl, token, {
+      songTitle: "Checksum Invite",
+      contributors: [
+        {
+          legalName: "Host",
+          role: "Producer",
+          email: "checksum-owner@example.test",
+          writerShare: 50,
+          publisherShare: 50,
+          typedSignatureName: "Host",
+          signatureData: SIGNATURE_PNG
+        },
+        { legalName: "Guest", role: "Writer", email: "invite-check@example.test", writerShare: 50, publisherShare: 50 }
+      ]
+    });
+    let current = (await (await fetch(`${app.baseUrl}/api/split-sheets/${invited.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, current, "invite-check@example.test", "Guest", { mailMessages: mail.messages });
+    const inviteDetail = await (await fetch(`${app.baseUrl}/api/split-sheets/${invited.id}`, {
       headers: { authorization: `Bearer ${token}` }
     })).json();
-    assert.equal(after.splitSheet.payload.auditChecksum, recorded);
+    assert.equal(inviteDetail.splitSheet.status, "completed");
+    const inviteChecksum = inviteDetail.splitSheet.payload.auditChecksum;
+    const invitePdfPath = path.join(app.directory, "pdfs", `split-sheet-${invited.id}-final.pdf`);
+    assertPdfChecksumMatchesRecord(fs.readFileSync(invitePdfPath), inviteChecksum);
+
+    // Regenerated final must keep and print the same recorded checksum.
+    fs.unlinkSync(inStudioPdfPath);
+    const epoch = String(inStudioDetail.splitSheet.payload.pdfLinkEpoch || "1");
+    const downloadToken = mintV2Token(inStudioSheet.id, epoch);
+    const regenerated = await fetch(`${app.baseUrl}/split-sheet/pdf/${inStudioSheet.id}?token=${encodeURIComponent(downloadToken)}`);
+    assert.equal(regenerated.status, 200);
+    const regenBytes = Buffer.from(await regenerated.arrayBuffer());
+    const after = await (await fetch(`${app.baseUrl}/api/split-sheets/${inStudioSheet.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(after.splitSheet.payload.auditChecksum, inStudioChecksum);
+    assertPdfChecksumMatchesRecord(regenBytes, inStudioChecksum);
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("expired revision cannot be signed and is retired when a newer revision replaces it", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "expire-rev@example.test",
+    OWNER_PASSWORD: "Expire-Rev-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, "expire-rev@example.test", "Expire-Rev-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Expire Source",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        contributors: [
+          {
+            legalName: "A",
+            role: "Producer",
+            email: "a-expire@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "A",
+            signatureData: SIGNATURE_PNG
+          },
+          {
+            legalName: "B",
+            role: "Writer",
+            email: "b-expire@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "B",
+            signatureData: SIGNATURE_PNG
+          }
+        ]
+      })
+    });
+    const source = JSON.parse(await created.text()).splitSheet;
+    const revised = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Expire Source",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-expire@example.test", writerShare: 60, publisherShare: 60 },
+          { legalName: "B", role: "Writer", email: "b-expire@example.test", writerShare: 40, publisherShare: 40 }
+        ]
+      })
+    });
+    const expiredRev = JSON.parse(await revised.text()).splitSheet;
+    let inviteToken = null;
+    for (let i = 0; i < 40 && !inviteToken; i += 1) {
+      inviteToken = inviteTokenFromMail(mail.messages, expiredRev.id, "a-expire@example.test");
+      if (!inviteToken) await new Promise((r) => setTimeout(r, 50));
+    }
+    assert.ok(inviteToken, "expired-revision invite token missing");
+    // Force expiry in storage while leaving the invite token present.
+    if (app.databaseUrl) {
+      const { Client } = require("pg");
+      const client = new Client({ connectionString: app.databaseUrl });
+      await client.connect();
+      const row = await client.query("SELECT payload_json FROM submissions WHERE id = $1", [expiredRev.id]);
+      const payload = JSON.parse(row.rows[0].payload_json);
+      payload.revisionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+      await client.query("UPDATE submissions SET payload_json = $1 WHERE id = $2", [JSON.stringify(payload), expiredRev.id]);
+      await client.end();
+    } else {
+      const Database = require("better-sqlite3");
+      const db = new Database(path.join(app.directory, "app.db"));
+      const row = db.prepare("SELECT payload_json FROM submissions WHERE id = ?").get(expiredRev.id);
+      const payload = JSON.parse(row.payload_json);
+      payload.revisionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+      db.prepare("UPDATE submissions SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), expiredRev.id);
+      db.close();
+    }
+
+    const signPage = await fetch(`${app.baseUrl}/split-sheet/sign/${expiredRev.id}/${inviteToken}`);
+    assert.equal(signPage.status, 410);
+    assert.match(await signPage.text(), /expired|abandoned|unavailable/i);
+
+    // Owner can clear the expired pointer.
+    const webLogin = await fetch(`${app.baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "expire-rev@example.test",
+        password: "Expire-Rev-Password-123!",
+        next: "/account"
+      }).toString()
+    });
+    const cookie = (webLogin.headers.getSetCookie?.() || [])
+      .map((row) => row.split(";")[0])
+      .join("; ")
+      || String(webLogin.headers.get("set-cookie") || "").split(",").map((p) => p.split(";")[0].trim()).filter(Boolean).join("; ");
+
+    // Creating a newer revision retires the expired one.
+    const newer = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Expire Source",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: source.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-expire@example.test", writerShare: 55, publisherShare: 55 },
+          { legalName: "B", role: "Writer", email: "b-expire@example.test", writerShare: 45, publisherShare: 45 }
+        ]
+      })
+    });
+    assert.equal(newer.status, 201, await newer.text());
+    const retired = await (await fetch(`${app.baseUrl}/api/split-sheets/${expiredRev.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(retired.splitSheet.status, "archived");
+    assert.ok(retired.splitSheet.payload.revisionAbandonedAt || retired.splitSheet.payload.archivedAt);
+
+    // Abandon/clear still works on the source after retirement.
+    const clear = await fetch(`${app.baseUrl}/account/split-sheets/${source.id}/abandon-revision`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, origin: app.baseUrl }
+    });
+    assert.ok([302, 303].includes(clear.status));
+  } finally {
+    await app.stop();
+    await mail.stop();
+  }
+});
+
+test("abandoning an old revision does not clear a different activeRevisionId; clears completed root", async () => {
+  const mail = await startSmtpSink();
+  const app = await startRevisionApp({
+    ...mail.environment,
+    OWNER_EMAIL: "abandon-chain@example.test",
+    OWNER_PASSWORD: "Abandon-Chain-Password-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, "abandon-chain@example.test", "Abandon-Chain-Password-123!");
+    const created = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Chain Root",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: false,
+        contributors: [
+          {
+            legalName: "A",
+            role: "Producer",
+            email: "a-chain@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "A",
+            signatureData: SIGNATURE_PNG
+          },
+          {
+            legalName: "B",
+            role: "Writer",
+            email: "b-chain@example.test",
+            writerShare: 50,
+            publisherShare: 50,
+            typedSignatureName: "B",
+            signatureData: SIGNATURE_PNG
+          }
+        ]
+      })
+    });
+    const root = JSON.parse(await created.text()).splitSheet;
+    const first = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Chain Root",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: root.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-chain@example.test", writerShare: 60, publisherShare: 60 },
+          { legalName: "B", role: "Writer", email: "b-chain@example.test", writerShare: 40, publisherShare: 40 }
+        ]
+      })
+    });
+    const firstRev = JSON.parse(await first.text()).splitSheet;
+
+    // Mark first revision expired so a second revision can replace it.
+    if (app.databaseUrl) {
+      const { Client } = require("pg");
+      const client = new Client({ connectionString: app.databaseUrl });
+      await client.connect();
+      const row = await client.query("SELECT payload_json FROM submissions WHERE id = $1", [firstRev.id]);
+      const payload = JSON.parse(row.rows[0].payload_json);
+      payload.revisionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+      await client.query("UPDATE submissions SET payload_json = $1 WHERE id = $2", [JSON.stringify(payload), firstRev.id]);
+      await client.end();
+    } else {
+      const Database = require("better-sqlite3");
+      const db = new Database(path.join(app.directory, "app.db"));
+      const row = db.prepare("SELECT payload_json FROM submissions WHERE id = ?").get(firstRev.id);
+      const payload = JSON.parse(row.payload_json);
+      payload.revisionExpiresAt = new Date(Date.now() - 60_000).toISOString();
+      db.prepare("UPDATE submissions SET payload_json = ? WHERE id = ?").run(JSON.stringify(payload), firstRev.id);
+      db.close();
+    }
+
+    const second = await fetch(`${app.baseUrl}/api/split-sheets`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        songTitle: "Chain Root",
+        date: "2026-12-30",
+        allPartiesAgree: true,
+        collectSignaturesByInvite: true,
+        revisionOfId: root.id,
+        contributors: [
+          { legalName: "A", role: "Producer", email: "a-chain@example.test", writerShare: 70, publisherShare: 70 },
+          { legalName: "B", role: "Writer", email: "b-chain@example.test", writerShare: 30, publisherShare: 30 }
+        ]
+      })
+    });
+    const secondBody = await second.text();
+    assert.equal(second.status, 201, secondBody.slice(0, 300));
+    const secondRev = JSON.parse(secondBody).splitSheet;
+    const rootMid = await (await fetch(`${app.baseUrl}/api/split-sheets/${root.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(rootMid.splitSheet.payload.activeRevisionId, secondRev.id);
+
+    const webLogin = await fetch(`${app.baseUrl}/login`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "abandon-chain@example.test",
+        password: "Abandon-Chain-Password-123!",
+        next: "/account"
+      }).toString()
+    });
+    const cookie = (webLogin.headers.getSetCookie?.() || [])
+      .map((row) => row.split(";")[0])
+      .join("; ")
+      || String(webLogin.headers.get("set-cookie") || "").split(",").map((p) => p.split(";")[0].trim()).filter(Boolean).join("; ");
+
+    // Abandoning the old/retired revision must not clear the newer activeRevisionId.
+    const abandonOld = await fetch(`${app.baseUrl}/account/split-sheets/${firstRev.id}/abandon-revision`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, origin: app.baseUrl }
+    });
+    assert.ok([302, 303].includes(abandonOld.status));
+    const rootAfterOld = await (await fetch(`${app.baseUrl}/api/split-sheets/${root.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(rootAfterOld.splitSheet.payload.activeRevisionId, secondRev.id);
+
+    // Abandoning the active chained revision clears the completed root pointer.
+    const abandonActive = await fetch(`${app.baseUrl}/account/split-sheets/${secondRev.id}/abandon-revision`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { cookie, origin: app.baseUrl }
+    });
+    assert.ok([302, 303].includes(abandonActive.status));
+    const rootAfter = await (await fetch(`${app.baseUrl}/api/split-sheets/${root.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(rootAfter.splitSheet.payload.activeRevisionId || null, null);
+    const abandoned = await (await fetch(`${app.baseUrl}/api/split-sheets/${secondRev.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json();
+    assert.equal(abandoned.splitSheet.status, "archived");
   } finally {
     await app.stop();
     await mail.stop();
