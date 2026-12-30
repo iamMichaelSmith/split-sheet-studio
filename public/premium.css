@@ -1095,6 +1095,7 @@ body.premium-site::before {
 .hero-copy .hero-lede { max-width: 46ch; }
 .hero-video { position: relative; min-width: 0; }
 .hero-video::before { content: ""; position: absolute; z-index: -1; inset: 8% 4%; background: rgba(214, 126, 67, .28); filter: blur(70px); }
+.hero-video-frame { position: relative; min-width: 0; }
 .hero-explainer-player { border-color: rgba(248, 215, 111, .45); border-radius: 16px; background: #140c08; box-shadow: 0 34px 90px rgba(8, 4, 2, .66); }
 .hero-poster {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0;
@@ -1111,14 +1112,16 @@ body.premium-site::before {
 }
 .hero-poster-image:hover .hero-poster-img,
 .hero-poster-image:focus-visible .hero-poster-img { transform: scale(1.02); }
-.hero-poster-image .hero-poster-label {
-  position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 1;
+.hero-poster-label {
+  position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 2;
   width: fit-content; max-width: calc(100% - 32px); margin: 0 auto; padding: 10px 16px;
   border: 1px solid rgba(248, 215, 111, .55); border-radius: 999px;
   background: rgba(20, 12, 8, .88); color: var(--bm-ivory);
-  font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2;
+  font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.2; text-align: center;
   backdrop-filter: blur(10px); box-shadow: 0 10px 28px rgba(0, 0, 0, .35);
+  cursor: pointer;
 }
+.hero-poster-label[hidden] { display: none; }
 
 .hero-explainer-video { margin: 0; padding-block: 64px; border-top: 1px solid var(--bm-line); background: rgba(10, 6, 4, .28); }
 .hero-explainer-grid { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); gap: 64px; align-items: start; }
@@ -1353,7 +1356,16 @@ html:has(.vst-lightbox[open]) { overflow: hidden; }
   .hero-lede, .journal-hero p { font-size: 17px; }
   .hero-actions { margin-top: 24px; gap: 10px; }
   .premium-site .skin-release a.skin-release-download { width: 100%; }
-  .hero-poster-image .hero-poster-label { left: 12px; right: 12px; bottom: 12px; max-width: calc(100% - 24px); padding: 9px 14px; font-size: 14px; }
+  /* Keep the demo label below the poster so it does not cover baked-in poster text. */
+  .hero-poster-label {
+    position: static;
+    display: block;
+    width: fit-content;
+    max-width: 100%;
+    margin: 14px auto 0;
+    padding: 9px 14px;
+    font-size: 14px;
+  }
   .hero-explainer-video { padding-block: 44px; }
   .statement-grid p, .section-heading > p, .rights-copy > p, .plugin-showcase-copy > p, .remote-grid p, .launch-card p, .reputation-heading p, .vst-screen-showcase-heading p, .newsletter-grid p, .final-cta p, .premium-site .skin-release-heading > p, .hero-video-caption { font-size: 16px; }
   .section-heading, .reputation-heading, .premium-site .skin-release-heading { margin-bottom: 28px; }

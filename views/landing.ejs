@@ -17,7 +17,7 @@
   <meta name="twitter:image" content="<%= socialImageUrl %>">
   <meta name="theme-color" content="#171311">
   <link rel="stylesheet" href="/style.css?v=2">
-  <link rel="stylesheet" href="/premium.css?v=4">
+  <link rel="stylesheet" href="/premium.css?v=5">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.homeGraph(supportEmail)) %></script>
   <script nonce="<%= cspNonce %>" type="application/ld+json">
   {
@@ -60,19 +60,21 @@
           </div>
         </div>
         <div class="hero-video" data-hero-video>
-          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
-            <source src="/explainer-v4.mp4" type="video/mp4">
-            <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
-            Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
-          </video>
-          <%# Poster already includes a play button, so the overlay is the image plus a text label only. %>
-          <button type="button" class="hero-poster hero-poster-image" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
-            <picture>
-              <source type="image/webp" srcset="/explainer-v4-poster.webp">
-              <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
-            </picture>
-            <span class="hero-poster-label">Watch the 42-second demo</span>
-          </button>
+          <div class="hero-video-frame">
+            <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
+              <source src="/explainer-v4.mp4" type="video/mp4">
+              <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
+              Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
+            </video>
+            <%# Poster already includes a play button; the text label sits over the frame on desktop and below it on phones. %>
+            <button type="button" class="hero-poster hero-poster-image" id="hero-poster-button" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
+              <picture>
+                <source type="image/webp" srcset="/explainer-v4-poster.webp">
+                <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
+              </picture>
+            </button>
+          </div>
+          <label class="hero-poster-label" for="hero-poster-button" hidden>Watch the 42-second demo</label>
         </div>
       </section>
 
@@ -82,12 +84,15 @@
           if (!stage) return;
           var video = stage.querySelector('video');
           var poster = stage.querySelector('.hero-poster');
+          var label = stage.querySelector('.hero-poster-label');
           function reveal() {
             poster.hidden = true;
+            if (label) label.hidden = true;
             video.controls = true;
           }
           video.controls = false;
           poster.hidden = false;
+          if (label) label.hidden = false;
           poster.addEventListener('click', function () {
             reveal();
             video.focus();

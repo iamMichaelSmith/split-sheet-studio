@@ -149,7 +149,7 @@ function faqGridHtml(faqs) {
 const homeFaqs = [
   {
     question: "What does Split Sheet Studio do?",
-    answer: "Split Sheet Studio is a web app for writing down who owns a song. On Creator and Studio plans it is also a Windows VST3 plugin and a standalone Windows app. You add the song, enter writer, publisher, and master shares, collect signatures in the room or by a secure email link, and everyone receives the same final PDF."
+    answer: "Split Sheet Studio is a web app for writing down who owns a song. On Creator and Studio plans it is also a Windows VST3 plugin and a standalone Windows app. You add the song, enter writer and publisher shares, and on the web app you can also enter master recording shares when needed. Collect signatures in the room or by a secure email link, and everyone receives the same final PDF."
   },
   {
     question: "Is there a free plan?",

@@ -1,3 +1,17 @@
+<%
+  // Prefer explicit download locals from /plugin; otherwise use currentPlan from account pages.
+  // Public pages without either keep the pricing upgrade CTA.
+  const skinsHasDownloadLocal = typeof canDownloadPlugin !== 'undefined';
+  const skinsCanDownload = skinsHasDownloadLocal
+    ? Boolean(canDownloadPlugin)
+    : (typeof currentPlan !== 'undefined' && currentPlan && currentPlan.key !== 'free');
+  const skinsDownloadHref = skinsCanDownload
+    ? (typeof downloadCtaHref !== 'undefined' && downloadCtaHref ? downloadCtaHref : '/downloads/plugin/latest')
+    : '/pricing';
+  const skinsDownloadLabel = skinsCanDownload
+    ? 'Download Windows installer'
+    : 'Get Creator or Studio to download';
+%>
 <section id="<%= skinsSectionId %>" class="skin-release" aria-labelledby="<%= skinsSectionId %>-title">
   <div class="skin-release-inner">
     <div class="skin-release-heading">
@@ -13,7 +27,7 @@
       </a>
       <figcaption>Your studio. Your look. Switch skins in the plugin’s selector; your choice is saved with your plugin state.</figcaption>
     </figure>
-    <div class="skin-release-actions"><a class="skin-release-download" href="/pricing">Get Creator or Studio to download <span aria-hidden="true">↗</span></a><p>Included with Creator and Studio. VST3 plugin and standalone app.<br>Digitally signed by Blak Marigold Pro LLC.</p></div>
+    <div class="skin-release-actions"><a class="skin-release-download" href="<%= skinsDownloadHref %>"><%= skinsDownloadLabel %> <span aria-hidden="true">↗</span></a><p>Included with Creator and Studio. VST3 plugin and standalone app.<br>Digitally signed by Blak Marigold Pro LLC.</p></div>
     <p class="skin-release-existing">Also includes Bronze, Paper Thin, Denim, Soft, Speakeasy, and Plush.</p>
   </div>
 </section>
