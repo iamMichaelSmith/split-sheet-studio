@@ -54,6 +54,7 @@ void SplitSheetStudioProcessor::getStateInformation(juce::MemoryBlock& destData)
         state.setProperty("accessToken", accessToken, nullptr);
         state.setProperty("refreshToken", refreshToken, nullptr);
         state.setProperty("themeKey", themeKey, nullptr);
+        state.appendChild(contributionTimeline.toValueTree(), nullptr);
     }
 
     std::unique_ptr<juce::XmlElement> xml(state.createXml());
@@ -79,9 +80,20 @@ void SplitSheetStudioProcessor::setStateInformation(const void* data, int sizeIn
     refreshToken = state["refreshToken"].toString();
     const auto restoredThemeKey = state["themeKey"].toString();
     themeKey = restoredThemeKey.isNotEmpty() ? restoredThemeKey : "bronze";
+    contributionTimeline.fromValueTree(state);
 }
 
 SplitSheetApiClient& SplitSheetStudioProcessor::getApiClient() { return apiClient; }
+
+ContributionTimelineStore& SplitSheetStudioProcessor::getContributionTimeline()
+{
+    return contributionTimeline;
+}
+
+const ContributionTimelineStore& SplitSheetStudioProcessor::getContributionTimeline() const
+{
+    return contributionTimeline;
+}
 
 juce::String SplitSheetStudioProcessor::getStatusText() const
 {

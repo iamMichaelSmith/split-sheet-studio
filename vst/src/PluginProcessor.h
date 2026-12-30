@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "ApiClient.h"
+#include "ContributionTimeline.h"
 
 class SplitSheetStudioProcessor final : public juce::AudioProcessor
 {
@@ -38,6 +39,8 @@ public:
     void setStateInformation(const void* data, int sizeInBytes) override;
 
     SplitSheetApiClient& getApiClient();
+    ContributionTimelineStore& getContributionTimeline();
+    const ContributionTimelineStore& getContributionTimeline() const;
 
     juce::String getStatusText() const;
     void setStatusText(juce::String newStatus);
@@ -62,6 +65,7 @@ public:
 
 private:
     SplitSheetApiClient apiClient;
+    ContributionTimelineStore contributionTimeline;
     juce::String statusText { "Ready" };
     juce::String userEmail;
     juce::String displayName;

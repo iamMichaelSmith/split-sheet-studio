@@ -9,6 +9,7 @@ This is the JUCE-based native client for Split Sheet Studio. It builds `VST3` an
 - `/api/auth/login` request flow
 - status display for the current session
 - multi-step split-sheet submission UI
+- **Contribution Timeline** on the Song step (session time, contributor, description)
 - collaborator roster picker with search/filter + **Copy Last Session's Crew**
 - split presets: **Split Evenly**, **50% Producer / Rest**, **Auto-Balance 100%**
 - post-submit **Scan to Sign** QR dialog for pending invite sheets
@@ -17,10 +18,11 @@ This is the JUCE-based native client for Split Sheet Studio. It builds `VST3` an
 - macOS Audio Unit build path for Logic Pro
 - default hosted API target: `https://app.splitsheetstudio.com`
 - selectable skins embedded into the plugin binary
-- theme preference saved in plug-in state
+- theme preference and contribution notes saved in plug-in state
 
 ## Current limitations
 - draft list/create/update history is not connected yet
+- contribution timeline notes are a record only and never set ownership percentages
 - logo upload happens in the web account branding tab (plugin opens that page)
 - a public release requires an Authenticode certificate; unsigned development builds are blocked by the release command
 - compatibility still needs manual verification in each supported Windows VST3 host

@@ -74,6 +74,10 @@ Recommended plugin flow:
   "date": "2026-07-01",
   "allPartiesAgree": true,
   "collectSignaturesByInvite": true,
+  "contributionTimeline": [
+    { "sessionTime": "00:00", "contributor": "Producer", "description": "Original instrumental" },
+    { "sessionTime": "00:45", "contributor": "Songwriter", "description": "Chorus melody" }
+  ],
   "contributors": [
     {
       "legalName": "Writer One",
@@ -92,6 +96,8 @@ Recommended plugin flow:
   ]
 }
 ```
+
+`contributionTimeline` is optional and record-only. It never sets ownership percentages. See `docs/contribution-timeline.md`.
 
 ## Next API priorities
 1. team roles and shared studio access

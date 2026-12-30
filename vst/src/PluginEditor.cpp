@@ -858,12 +858,28 @@ SplitSheetStudioEditor::SplitSheetStudioEditor(SplitSheetStudioProcessor& value)
     addAndMakeVisible(allPartiesAgreeToggle);
     addAndMakeVisible(submitButton);
     addAndMakeVisible(reviewViewport);
+    addAndMakeVisible(contributionTimelinePanel);
+    contributionTimelinePanel.onAddEntry = [this](ContributionTimelineEntry entry)
+    {
+        processor.getContributionTimeline().addEntry(std::move(entry));
+        refreshContributionTimelinePanel();
+        refreshReviewSummary();
+        processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+    };
+    contributionTimelinePanel.onRemoveEntry = [this](int index)
+    {
+        processor.getContributionTimeline().removeEntry(index);
+        refreshContributionTimelinePanel();
+        refreshReviewSummary();
+        processor.updateHostDisplay(juce::AudioProcessor::ChangeDetails{}.withNonParameterStateChanged(true));
+    };
     for (auto* component : std::array<juce::Component*, 8>{ &recipientsLabel, &additionalRecipientsLabel,
              &agreementsLabel, &additionalRecipientOneEditor, &additionalRecipientTwoEditor,
              &inviteToggle, &supersedesPreviousToggle, &allPartiesAgreeToggle })
         reviewCanvas->addAndMakeVisible(*component);
 
     buildContributorRow();
+    refreshContributionTimelinePanel();
 
     songStepButton.setButtonText("01  SONG");
     contributorsStepButton.setButtonText("02  CONTRIBUTORS");
@@ -975,6 +991,17 @@ void SplitSheetStudioEditor::restyleControls()
     styleEditor(additionalRecipientOneEditor, "email@example.com", palette);
     styleEditor(additionalRecipientTwoEditor, "email@example.com", palette);
     styleEditor(rosterFilterEditor, "Search saved roster", palette);
+    contributionTimelinePanel.applyPalette({
+        palette.panel,
+        palette.section,
+        palette.field,
+        palette.fieldOutline,
+        palette.accent,
+        palette.primaryText,
+        palette.secondaryText,
+        palette.placeholder,
+        palette.fieldText
+    });
 
     styleToggle(inviteToggle, palette);
     styleToggle(supersedesPreviousToggle, palette);
@@ -1234,7 +1261,9 @@ void SplitSheetStudioEditor::resized()
             contentArea.removeFromTop(12);
             notesLabel.setBounds(contentArea.removeFromTop(20));
             contentArea.removeFromTop(6);
-            notesEditor.setBounds(contentArea);
+            notesEditor.setBounds(contentArea.removeFromTop(72));
+            contentArea.removeFromTop(12);
+            contributionTimelinePanel.setBounds(contentArea);
             break;
         }
         case Step::contributors: {
@@ -1623,6 +1652,7 @@ void SplitSheetStudioEditor::refreshViewState()
     isrcEditor.setVisible(showSong);
     notesLabel.setVisible(showSong);
     notesEditor.setVisible(showSong);
+    contributionTimelinePanel.setVisible(showSong);
 
     contributorsLabel.setVisible(showContributors);
     contributorsHintLabel.setVisible(showContributors);
@@ -2036,6 +2066,8 @@ void SplitSheetStudioEditor::refreshReviewSummary()
     summary << "Contributors: " << juce::String(static_cast<int>(contributorRows.size())) << "\n";
     summary << "Writer total: " << formatPercent(writerTotal()) << "   |   Publisher total: " << formatPercent(publisherTotal()) << "\n";
     summary << "Signature flow: " << (inviteToggle.getToggleState() ? "Invite links" : "In-session drawn signatures") << "\n";
+    summary << "Contribution notes: " << juce::String(processor.getContributionTimeline().size())
+            << " (record only, not ownership)\n";
     summary << "Typed signatures entered: ";
 
     int typedCount = 0;
@@ -2051,6 +2083,11 @@ void SplitSheetStudioEditor::refreshReviewSummary()
     summary << "Agreement confirmed: " << (allPartiesAgreeToggle.getToggleState() ? "Yes" : "No");
 
     reviewSummaryLabel.setText(summary, false);
+}
+
+void SplitSheetStudioEditor::refreshContributionTimelinePanel()
+{
+    contributionTimelinePanel.syncFromStore(processor.getContributionTimeline());
 }
 
 void SplitSheetStudioEditor::refreshSubmitState()
@@ -2087,6 +2124,8 @@ void SplitSheetStudioEditor::maybeGenerateBackendScreenshots()
 
         editor.switchStep(Step::song);
         editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-song.png"),
+                                          screenshotSongWidth, screenshotSongHeight);
+        editor.writeCurrentStepScreenshot(editor.backendScreenshotDir.getChildFile("plugin-contribution-timeline.png"),
                                           screenshotSongWidth, screenshotSongHeight);
 
         editor.switchStep(Step::contributors);
@@ -2150,6 +2189,8 @@ void SplitSheetStudioEditor::populateDemoScreenshotState()
     iswcEditor.setText("T-123.456.789-Z", juce::dontSendNotification);
     isrcEditor.setText("US-S1Z-26-00042", juce::dontSendNotification);
     notesEditor.setText("Remote feature workflow demo. Invite-based signatures, final delivery after all approvals.", juce::dontSendNotification);
+    processor.getContributionTimeline().loadDemoEntries();
+    refreshContributionTimelinePanel();
     additionalRecipientOneEditor.clear();
     additionalRecipientTwoEditor.clear();
     inviteToggle.setToggleState(true, juce::dontSendNotification);
@@ -2233,6 +2274,9 @@ void SplitSheetStudioEditor::resetForm()
     iswcEditor.clear();
     isrcEditor.clear();
     notesEditor.clear();
+    processor.getContributionTimeline().clear();
+    contributionTimelinePanel.clearEditors();
+    refreshContributionTimelinePanel();
     additionalRecipientOneEditor.clear();
     additionalRecipientTwoEditor.clear();
     inviteToggle.setToggleState(true, juce::dontSendNotification);
@@ -2330,6 +2374,7 @@ juce::var SplitSheetStudioEditor::buildSubmissionPayload() const
     root->setProperty("supersedesPrevious", supersedesPreviousToggle.getToggleState());
     root->setProperty("allPartiesAgree", allPartiesAgreeToggle.getToggleState());
     root->setProperty("collectSignaturesByInvite", inviteToggle.getToggleState());
+    root->setProperty("contributionTimeline", processor.getContributionTimeline().toJsonVar());
 
     juce::Array<juce::var> recipients;
     for (const auto& email : collectRecipientEmails())

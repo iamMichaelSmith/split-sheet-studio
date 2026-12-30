@@ -7,6 +7,7 @@ data/app.db
 *.log
 .local/
 vst/build/
+vst/build-linux/
 vst/build-release-clean/
 vst/.cmake/
 vst/dist/

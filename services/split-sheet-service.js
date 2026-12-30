@@ -1,5 +1,6 @@
 const { agreementTermsChecksum } = require("./agreement-integrity");
 const { applyContributorFieldChoices } = require("./contributor-fields");
+const { attachContributionTimeline } = require("./contribution-timeline");
 
 class SplitSheetValidationError extends Error {
   constructor(message, details = {}) {
@@ -253,7 +254,7 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
     throw new SplitSheetValidationError("All parties agreement confirmation is required.", { field: "allPartiesAgree" });
   }
 
-  const payload = {
+  let payload = {
     songTitle: String(input.songTitle || "").trim(),
     alternateTitle: String(input.alternateTitle || "").trim(),
     iswc: String(input.iswc || "").trim(),
@@ -294,6 +295,7 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
       };
     })
   };
+  payload = attachContributionTimeline(payload, input);
 
   // Bind any in-studio signatures to the exact ownership terms that were submitted.
   const termsChecksum = agreementTermsChecksum(payload);
@@ -331,7 +333,7 @@ async function buildSplitSheetDraftPayload(input, { nextVersion, existingPayload
     (songTitle ? await nextVersion(songTitle) : 1)
   ) || 1;
 
-  return {
+  const draftPayload = {
     songTitle,
     alternateTitle: String(input.alternateTitle ?? existingPayload.alternateTitle ?? "").trim(),
     iswc: String(input.iswc ?? existingPayload.iswc ?? "").trim(),
@@ -346,6 +348,11 @@ async function buildSplitSheetDraftPayload(input, { nextVersion, existingPayload
     version,
     contributors
   };
+  const timelineInput = Object.prototype.hasOwnProperty.call(input || {}, "contributionTimeline")
+    || Object.prototype.hasOwnProperty.call(input || {}, "contributionSessionTime")
+    ? input
+    : { contributionTimeline: existingPayload.contributionTimeline };
+  return attachContributionTimeline(draftPayload, timelineInput);
 }
 
 function summarizeSplitSheet(doc, baseUrl) {

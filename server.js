@@ -98,12 +98,21 @@ const {
   applyContributorFieldChoices,
   pdfFieldLabel
 } = require("./services/contributor-fields");
+const {
+  appendContributionTimelinePdfSection,
+  contributionTimelineDisclaimer,
+  contributionTimelineEnabled,
+  contributionTimelineFromPayload
+} = require("./services/contribution-timeline");
 const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
 const { createMonitoring } = require("./services/monitoring");
 const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template-pdf");
 const monitoring = createMonitoring({ environment: process.env });
+const contributionTimelineFeatureEnabled = contributionTimelineEnabled();
 
 const app = express();
+app.locals.contributionTimelineEnabled = contributionTimelineFeatureEnabled;
+app.locals.contributionTimelineDisclaimer = contributionTimelineDisclaimer();
 const PORT = process.env.PORT || 5050;
 const HOST = process.env.HOST || "0.0.0.0";
 const baseUrl = process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`;
@@ -1669,6 +1678,12 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
     pdf.y += 52;
   }
 
+  appendContributionTimelinePdfSection(pdf, payload, {
+    drawSectionHeading,
+    ensurePdfSpace,
+    safeText
+  });
+
   drawSectionHeading(pdf, "Ownership Summary");
   const ownershipRows = [
     { label: "Contributors", value: String(contributors.length) },
@@ -2850,6 +2865,7 @@ function revisionPrefillFromDoc(doc) {
     iswc: payload.iswc || "",
     isrc: payload.isrc || "",
     notes: payload.notes || "",
+    contributionTimeline: contributionTimelineFromPayload(payload),
     supersedesPrevious: true,
     collectSignaturesByInvite: true,
     contributors: (payload.contributors || []).map((contributor) => ({
@@ -4004,7 +4020,8 @@ app.get("/api/me", requireApiAuth, authenticatedApiLimiter, async (req, res) => 
     branding,
     features: {
       approvedCollaborators: approvedCollaboratorsEnabled(req.apiUser),
-      studioBranding: studioBrandingEnabled(req.apiUser)
+      studioBranding: studioBrandingEnabled(req.apiUser),
+      contributionTimeline: contributionTimelineFeatureEnabled
     }
   });
 });
@@ -4855,6 +4872,7 @@ async function splitSheetRenderModel(req, overrides = {}) {
     revisionSource: null,
     crewNotice: null,
     approvedCollaborators,
+    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     ...overrides
   };
 }
@@ -4997,6 +5015,8 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
     doc,
     signer,
     timeline: splitSignerTimeline(doc),
+    contributionTimeline: contributionTimelineFeatureEnabled ? contributionTimelineFromPayload(doc.payload) : [],
+    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     error: null,
@@ -5290,6 +5310,8 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
     timeline: splitSignerTimeline(doc),
+    contributionTimeline: contributionTimelineFeatureEnabled ? contributionTimelineFromPayload(doc.payload) : [],
+    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     error: null
   };
 
@@ -6071,6 +6093,8 @@ app.get("/admin/split/:id", adminLimiter, requireAdmin, async (req, res) => {
   res.render("admin-split-detail", {
     doc,
     timeline,
+    contributionTimeline: contributionTimelineFromPayload(doc.payload),
+    contributionTimelineEnabled: contributionTimelineFeatureEnabled,
     signerStats,
     revisionUrl: doc.status === "completed" ? revisionUrlFor(doc) : null,
     banner: req.query.banner || ""

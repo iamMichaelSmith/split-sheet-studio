@@ -73,6 +73,10 @@ target_sources(SplitSheetStudio
   PRIVATE
     src/ApiClient.cpp
     src/ApiClient.h
+    src/ContributionTimeline.cpp
+    src/ContributionTimeline.h
+    src/ContributionTimelinePanel.cpp
+    src/ContributionTimelinePanel.h
     src/PluginEditor.cpp
     src/PluginEditor.h
     src/PluginProcessor.cpp

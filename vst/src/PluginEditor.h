@@ -3,6 +3,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <memory>
 #include <vector>
+#include "ContributionTimelinePanel.h"
 #include "PluginProcessor.h"
 
 enum class SplitSheetTheme
@@ -123,6 +124,7 @@ private:
     void populateSignedInDefaults();
     void applyTheme(SplitSheetTheme theme, bool persist);
     void restyleControls();
+    void refreshContributionTimelinePanel();
     void maybeGenerateBackendScreenshots();
     void populateDemoScreenshotState();
     void writeCurrentStepScreenshot(const juce::File& outputFile, int width, int height);
@@ -171,6 +173,7 @@ private:
     juce::TextEditor additionalRecipientOneEditor;
     juce::TextEditor additionalRecipientTwoEditor;
     juce::TextEditor rosterFilterEditor;
+    ContributionTimelinePanel contributionTimelinePanel;
 
     juce::ToggleButton inviteToggle;
     juce::ToggleButton supersedesPreviousToggle;
