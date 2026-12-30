@@ -2170,6 +2170,346 @@ test("completion sweep ignores historical completed revisions that were never fl
   }
 });
 
+function pdfLinkFromMail(messages, sheetId) {
+  for (const message of messages) {
+    const decoded = String(message.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&amp;/g, "&");
+    const match = decoded.match(new RegExp(`/split-sheet/pdf/${sheetId}\\?token=([^\\s"'<>]+)`));
+    if (match) return `/split-sheet/pdf/${sheetId}?token=${match[1]}`;
+  }
+  return null;
+}
+
+function completionMailCount(messages, sheetId) {
+  return messages.filter((row) => {
+    const decoded = String(row.raw || "").replace(/=\r\n/g, "").replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    return decoded.includes(sheetId) && /Completed Split Sheet|Split Sheet Complete|All Signatures Completed/i.test(decoded);
+  }).length;
+}
+
+async function registerVerifiedMainSigner(baseUrl, email, password) {
+  const registered = await fetch(`${baseUrl}/api/auth/register`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email, password, displayName: email.split("@")[0] })
+  });
+  const body = await registered.json();
+  assert.equal(registered.status, 201, JSON.stringify(body).slice(0, 300));
+  assert.ok(body.verificationToken, "main register must return a verification token when AUTH_DEBUG_TOKENS is on");
+  const verified = await fetch(`${baseUrl}/api/auth/verify-email`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: body.verificationToken })
+  });
+  assert.equal(verified.status, 200, (await verified.text()).slice(0, 200));
+}
+
+test("historical main revision chain stays completed across API, PDF, and repeat signing access", async () => {
+  const {
+    startMainApp,
+    login: loginMain,
+    createSheet,
+    signInviteMain,
+    webLoginCookie
+  } = require("./helpers/main-legacy-fixtures.cjs");
+  const mail = await startSmtpSink();
+  const ownerEmail = "historical-access@example.test";
+  const password = "Historical-Access-Password-123!";
+  const studioEmails = ["hist-studio-a@example.test", "hist-studio-b@example.test"];
+  const inviteEmails = ["hist-a@example.test", "hist-b@example.test"];
+  const database = USE_POSTGRES ? await startTemporaryPostgres() : null;
+  const mainApp = await startMainApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    PDF_LINK_SECRET: PDF_SECRET,
+    AUTH_DEBUG_TOKENS: "true"
+  });
+  let studioRootId = null;
+  let studioRevisionId = null;
+  let inviteRootId = null;
+  let inviteRevisionId = null;
+  let signerToken = null;
+  let studioRootPdfPath = null;
+  let studioRevisionPdfPath = null;
+  let inviteRootPdfPath = null;
+  let inviteRevisionPdfPath = null;
+  try {
+    const token = await loginMain(mainApp.baseUrl, ownerEmail, password);
+    const studioRoot = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Historical Studio Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        { legalName: "A", role: "Producer", email: studioEmails[0], writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+        { legalName: "B", role: "Writer", email: studioEmails[1], writerShare: 50, publisherShare: 50, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+      ]
+    });
+    studioRootId = studioRoot.id;
+    const studioRevision = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Historical Studio Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      revisionOfId: studioRoot.id,
+      contributors: [
+        { legalName: "A", role: "Producer", email: studioEmails[0], writerShare: 60, publisherShare: 60, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+        { legalName: "B", role: "Writer", email: studioEmails[1], writerShare: 40, publisherShare: 40, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+      ]
+    });
+    studioRevisionId = studioRevision.id;
+    const studioRootAfter = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${studioRoot.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    const studioRevisionAfter = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${studioRevision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(studioRootAfter.status, "completed", "main leaves the in-studio predecessor completed");
+    assert.equal(studioRevisionAfter.status, "completed");
+
+    const inviteRoot = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Historical Invite Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        { legalName: "A", role: "Producer", email: inviteEmails[0], writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+        { legalName: "B", role: "Writer", email: inviteEmails[1], writerShare: 50, publisherShare: 50, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+      ]
+    });
+    inviteRootId = inviteRoot.id;
+    const inviteRevision = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Historical Invite Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      revisionOfId: inviteRoot.id,
+      contributors: [
+        { legalName: "A", role: "Producer", email: inviteEmails[0], writerShare: 60, publisherShare: 60 },
+        { legalName: "B", role: "Writer", email: inviteEmails[1], writerShare: 40, publisherShare: 40 }
+      ]
+    });
+    inviteRevisionId = inviteRevision.id;
+    await registerVerifiedMainSigner(mainApp.baseUrl, inviteEmails[0], password);
+    await registerVerifiedMainSigner(mainApp.baseUrl, inviteEmails[1], password);
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const pending = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${inviteRevision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    const signerACookie = await webLoginCookie(mainApp.baseUrl, inviteEmails[0], password);
+    const signerBCookie = await webLoginCookie(mainApp.baseUrl, inviteEmails[1], password);
+    await signInviteMain(mainApp.baseUrl, pending, inviteEmails[0], "A", mail.messages, signerACookie);
+    await signInviteMain(mainApp.baseUrl, pending, inviteEmails[1], "B", mail.messages, signerBCookie);
+    const inviteRootAfter = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${inviteRoot.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    const inviteRevisionAfter = (await (await fetch(`${mainApp.baseUrl}/api/split-sheets/${inviteRevision.id}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(inviteRootAfter.status, "completed", "main leaves the invite predecessor completed");
+    assert.equal(inviteRevisionAfter.status, "completed");
+    signerToken = inviteTokenFromMail(mail.messages, inviteRevision.id, inviteEmails[0]);
+    assert.ok(signerToken, "main invite token required for the repeat signing POST");
+
+    studioRootPdfPath = pdfLinkFromMail(mail.messages, studioRoot.id);
+    studioRevisionPdfPath = pdfLinkFromMail(mail.messages, studioRevision.id);
+    inviteRootPdfPath = pdfLinkFromMail(mail.messages, inviteRoot.id);
+    inviteRevisionPdfPath = pdfLinkFromMail(mail.messages, inviteRevision.id);
+    assert.ok(studioRootPdfPath, "main must email the in-studio predecessor PDF link");
+    assert.ok(studioRevisionPdfPath, "main must email the in-studio revision PDF link");
+    assert.ok(inviteRootPdfPath, "main must email the invite predecessor PDF link");
+    assert.ok(inviteRevisionPdfPath, "main must email the invite revision PDF link");
+    for (const pdfPath of [studioRootPdfPath, inviteRootPdfPath]) {
+      const rootDownload = await fetch(`${mainApp.baseUrl}${pdfPath}`);
+      assert.equal(rootDownload.status, 200, "main predecessor PDF link must work before upgrade");
+      await rootDownload.arrayBuffer();
+    }
+  } finally {
+    await mainApp.stop();
+  }
+
+  const app = await startRevisionApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    DATA_DIR: mainApp.directory,
+    DB_PATH: path.join(mainApp.directory, "app.db"),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    COMPLETION_OUTBOX_SWEEP: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, ownerEmail, password);
+    for (const revisionId of [studioRevisionId, inviteRevisionId]) {
+      await mutateSubmissionPayload(app, revisionId, (payload) => {
+        delete payload.completionEmailDelivery;
+        delete payload.completionOutbox;
+      });
+    }
+    const studioBefore = await readSubmissionRecord(app, studioRootId);
+    const inviteBefore = await readSubmissionRecord(app, inviteRootId);
+    assert.equal(studioBefore.status, "completed");
+    assert.equal(inviteBefore.status, "completed");
+    assert.equal(studioBefore.payload.pdfAccessRevokedAt || null, null);
+    assert.equal(inviteBefore.payload.pdfAccessRevokedAt || null, null);
+    const studioMailBefore = completionMailCount(mail.messages, studioRevisionId);
+    const inviteMailBefore = completionMailCount(mail.messages, inviteRevisionId);
+
+    for (const revisionId of [studioRevisionId, inviteRevisionId]) {
+      const detail = await fetch(`${app.baseUrl}/api/split-sheets/${revisionId}`, {
+        headers: { authorization: `Bearer ${token}` }
+      });
+      assert.equal(detail.status, 200);
+      await detail.arrayBuffer();
+
+      const barePdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${revisionId}`);
+      assert.equal(barePdf.status, 403);
+      await barePdf.arrayBuffer();
+    }
+
+    const studioRevisionPdf = await fetch(`${app.baseUrl}${studioRevisionPdfPath}`);
+    assert.equal(studioRevisionPdf.status, 200, "historical in-studio revision PDF link must still download");
+    await studioRevisionPdf.arrayBuffer();
+    const inviteRevisionPdf = await fetch(`${app.baseUrl}${inviteRevisionPdfPath}`);
+    assert.equal(inviteRevisionPdf.status, 200, "historical invite revision PDF link must still download");
+    await inviteRevisionPdf.arrayBuffer();
+
+    const repeat = await fetch(`${app.baseUrl}/split-sheet/sign/${inviteRevisionId}/${signerToken}`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        legalName: "A",
+        role: "Producer",
+        email: inviteEmails[0],
+        agreeToSplits: "yes",
+        typedSignatureName: "A",
+        signatureData: SIGNATURE_PNG
+      }).toString()
+    });
+    const repeatBody = await repeat.text();
+    assert.equal(repeat.status, 200, repeatBody.slice(0, 300));
+    assert.match(repeatBody, /already submitted|already saved/i);
+
+    const cookie = await loginCookie(app.baseUrl, ownerEmail, password);
+    const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    assert.equal(vault.status, 200);
+    await vault.arrayBuffer();
+
+    for (const pdfPath of [studioRootPdfPath, inviteRootPdfPath]) {
+      const predecessorPdf = await fetch(`${app.baseUrl}${pdfPath}`);
+      assert.equal(predecessorPdf.status, 200, "historical predecessor PDF link must still download");
+      await predecessorPdf.arrayBuffer();
+    }
+
+    const studioRootAfter = await readSubmissionRecord(app, studioRootId);
+    const inviteRootAfter = await readSubmissionRecord(app, inviteRootId);
+    assert.equal(studioRootAfter.status, "completed", "access must not archive a historical in-studio predecessor");
+    assert.equal(inviteRootAfter.status, "completed", "access must not archive a historical invite predecessor");
+    assert.equal(studioRootAfter.payload.pdfAccessRevokedAt || null, null, "access must not revoke historical in-studio predecessor links");
+    assert.equal(inviteRootAfter.payload.pdfAccessRevokedAt || null, null, "access must not revoke historical invite predecessor links");
+    assert.equal(completionMailCount(mail.messages, studioRevisionId), studioMailBefore, "access must not resend a historical in-studio completion email");
+    assert.equal(completionMailCount(mail.messages, inviteRevisionId), inviteMailBefore, "access must not resend a historical invite completion email");
+  } finally {
+    await app.stop();
+    if (database) await database.stop();
+    await mail.stop();
+  }
+});
+
+test("revision pending before upgrade archives pre-upgrade ancestors when it completes", async () => {
+  const {
+    startMainApp,
+    login: loginMain,
+    createSheet
+  } = require("./helpers/main-legacy-fixtures.cjs");
+  const mail = await startSmtpSink();
+  const ownerEmail = "pending-upgrade@example.test";
+  const password = "Pending-Upgrade-Password-123!";
+  const emails = ["pend-a@example.test", "pend-b@example.test"];
+  const database = USE_POSTGRES ? await startTemporaryPostgres() : null;
+  const mainApp = await startMainApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    PDF_LINK_SECRET: PDF_SECRET
+  });
+  let rootId = null;
+  let revisionId = null;
+  try {
+    const token = await loginMain(mainApp.baseUrl, ownerEmail, password);
+    const root = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Pending Upgrade Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: false,
+      contributors: [
+        { legalName: "A", role: "Producer", email: emails[0], writerShare: 50, publisherShare: 50, typedSignatureName: "A", signatureData: SIGNATURE_PNG },
+        { legalName: "B", role: "Writer", email: emails[1], writerShare: 50, publisherShare: 50, typedSignatureName: "B", signatureData: SIGNATURE_PNG }
+      ]
+    });
+    rootId = root.id;
+    const revision = await createSheet(mainApp.baseUrl, token, {
+      songTitle: "Pending Upgrade Root",
+      date: "2026-12-30",
+      allPartiesAgree: true,
+      collectSignaturesByInvite: true,
+      revisionOfId: root.id,
+      contributors: [
+        { legalName: "A", role: "Producer", email: emails[0], writerShare: 60, publisherShare: 60 },
+        { legalName: "B", role: "Writer", email: emails[1], writerShare: 40, publisherShare: 40 }
+      ]
+    });
+    revisionId = revision.id;
+    assert.equal(revision.status, "pending-signatures");
+  } finally {
+    await mainApp.stop();
+  }
+
+  const app = await startRevisionApp({
+    ...mail.environment,
+    ...(database?.environment || {}),
+    DATA_DIR: mainApp.directory,
+    DB_PATH: path.join(mainApp.directory, "app.db"),
+    OWNER_EMAIL: ownerEmail,
+    OWNER_PASSWORD: password,
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    PDF_LINK_SECRET: PDF_SECRET,
+    COMPLETION_OUTBOX_SWEEP: "false"
+  });
+  try {
+    const token = await login(app.baseUrl, ownerEmail, password);
+    const pending = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revisionId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(pending.status, "pending-signatures");
+    await signInvite(app.baseUrl, pending, emails[0], "A", { mailMessages: mail.messages });
+    const mid = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revisionId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    await signInvite(app.baseUrl, mid, emails[1], "B", { mailMessages: mail.messages });
+    const finished = (await (await fetch(`${app.baseUrl}/api/split-sheets/${revisionId}`, {
+      headers: { authorization: `Bearer ${token}` }
+    })).json()).splitSheet;
+    assert.equal(finished.status, "completed");
+    assert.ok(finished.payload.completionOutbox, "completion on this release must flag the revision");
+    const rootAfter = await readSubmissionRecord(app, rootId);
+    assert.equal(rootAfter.status, "archived", "a revision completed on this release archives its pre-upgrade predecessor");
+    assert.ok(rootAfter.payload.pdfAccessRevokedAt);
+    assert.ok(completionMailCount(mail.messages, revisionId) >= 1, "completion on this release must email the final packet");
+  } finally {
+    await app.stop();
+    if (database) await database.stop();
+    await mail.stop();
+  }
+});
+
 test("completed sheets from main stay unmarked in storage, show vault evidence, and keep issued PDF bytes", async () => {
   const {
     startMainApp,

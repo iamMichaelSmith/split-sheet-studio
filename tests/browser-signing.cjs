@@ -895,7 +895,8 @@ test("Chromium: expired final PDF recovery E2E (native refresh-link form)", asyn
   await page.locator('form[action*="/refresh-link"] button[type="submit"]').click();
   await page.waitForTimeout(800);
   await page.screenshot({ path: path.join(outDir, "recovery-02-generic-success.png"), fullPage: true });
-  assert.match(await page.locator("body").innerText(), /Check your email|If that address is on this split sheet/i);
+  const relatedRecoveryText = await page.locator("body").innerText();
+  assert.match(relatedRecoveryText, /Check your email|If that address is on this split sheet/i);
 
   const freshMessage = await waitFor(() => {
     return mail.messages.slice(mailBefore).find((row) => {
@@ -912,7 +913,8 @@ test("Chromium: expired final PDF recovery E2E (native refresh-link form)", asyn
   await unrelatedPage.locator('form[action*="/refresh-link"] button[type="submit"]').click();
   await unrelatedPage.waitForTimeout(800);
   await unrelatedPage.screenshot({ path: path.join(outDir, "recovery-03-unrelated-email.png"), fullPage: true });
-  assert.match(await unrelatedPage.locator("body").innerText(), /Check your email|If that address is on this split sheet/i);
+  const unrelatedRecoveryText = await unrelatedPage.locator("body").innerText();
+  assert.equal(unrelatedRecoveryText, relatedRecoveryText, "related and unrelated recovery responses must match");
   assert.equal(mail.messages.length, mailBeforeUnrelated, "unrelated email must not receive recovery mail");
   await unrelatedPage.close();
 
@@ -934,6 +936,29 @@ test("Chromium: expired final PDF recovery E2E (native refresh-link form)", asyn
   assertPdfChecksumMatchesRecord(downloaded, auditChecksum);
 
   assert.equal((await fetch(expiredUrl)).status, 403, "original expired link stays forbidden");
+
+  async function recoveryResponseBody(email) {
+    const pageResponse = await fetch(expiredUrl);
+    const html = await pageResponse.text();
+    const csrf = html.match(/name=["']_csrf["'][^>]*value=["']([^"']+)/)?.[1]
+      || html.match(/value=["']([^"']+)["'][^>]*name=["']_csrf["']/)?.[1]
+      || "";
+    const cookie = (pageResponse.headers.getSetCookie?.() || []).map((row) => row.split(";")[0]).join("; ");
+    const posted = await fetch(`${app.baseUrl}/split-sheet/pdf/${sheet.id}/refresh-link`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        origin: app.baseUrl,
+        ...(cookie ? { cookie } : {})
+      },
+      body: new URLSearchParams({ email, ...(csrf ? { _csrf: csrf } : {}) }).toString()
+    });
+    assert.equal(posted.status, 200);
+    return (await posted.text()).replace(/nonce="[^"]+"/g, 'nonce=""');
+  }
+  const relatedBody = await recoveryResponseBody("recovery-guest@example.test");
+  const unrelatedBody = await recoveryResponseBody("not-on-sheet@example.test");
+  assert.equal(unrelatedBody, relatedBody, "related and unrelated recovery response bodies must match");
   await context.close();
 });
 

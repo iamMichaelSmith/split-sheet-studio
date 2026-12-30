@@ -2835,10 +2835,17 @@ async function archiveSupersededSourceIfRevisionComplete(doc) {
  * predecessors (interrupted completion), finish archival + link revocation.
  * Safe to call on load/retry; does not resend completion email.
  */
+function hasCompletionOutboxFlag(doc) {
+  return Boolean(doc?.payload?.completionOutbox && typeof doc.payload.completionOutbox === "object");
+}
+
 async function reconcileRevisionArchival(doc) {
   if (!doc || doc.type !== "split-sheet") return doc;
   if (String(doc.status || "").toLowerCase() !== "completed") return doc;
   if (!String(doc.payload?.revisionOfId || "").trim()) return doc;
+  // Historical completed revisions from before this release have no outbox flag.
+  // Access-time and packet recovery must not archive those ancestors.
+  if (!hasCompletionOutboxFlag(doc)) return doc;
   try {
     await archiveSupersededSourceIfRevisionComplete(doc);
   } catch (error) {
@@ -2988,9 +2995,17 @@ async function recoverInterruptedRevisionCompletion(doc, emailMeta = {}) {
   if (String(doc.status || "").toLowerCase() !== "completed") {
     return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
   }
+  // Only completions flagged by this release may archive ancestors or resend mail.
+  if (!hasCompletionOutboxFlag(doc)) {
+    return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
+  }
   return withCompletionOutboxLock(doc.id, async () => {
-    await reconcileRevisionArchival(doc);
-    let latest = await loadSubmission(doc.id) || doc;
+    const current = await loadSubmission(doc.id) || doc;
+    if (!hasCompletionOutboxFlag(current)) {
+      return { doc: current, emailResult: current.payload?.completionEmailDelivery || null };
+    }
+    await reconcileRevisionArchival(current);
+    let latest = await loadSubmission(current.id) || current;
     let emailResult = latest.payload?.completionEmailDelivery || null;
     if (!emailResult?.ok) {
       ({ emailResult } = await sendCompletedSplitSheetPacket(latest, {
@@ -5496,7 +5511,7 @@ app.get("/api/split-sheets/:id", requireApiAuth, authenticatedApiLimiter, async 
     return apiError(res, 403, "You do not have access to this split sheet.");
   }
   // Converge interrupted completion archival and missing completion email.
-  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.revisionOfId) {
+  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.revisionOfId && hasCompletionOutboxFlag(doc)) {
     try {
       ({ doc } = await recoverInterruptedRevisionCompletion(doc));
     } catch (error) {
@@ -6047,7 +6062,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed")) {
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
     // Archive prior agreements at completion time, before PDF/email side effects.
     // alreadySigned retries converge interrupted archival and missing completion mail.
     try {
@@ -6504,7 +6519,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed")) {
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
     try {
       ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
         title: "All Signatures Completed",
@@ -6636,19 +6651,6 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
   let docJson = await loadSubmission(req.params.id);
   if (!docJson) return res.status(404).send("Not found");
   if (docJson.type !== "split-sheet") return res.status(400).send("Not a split sheet");
-  if (String(docJson.status || "").toLowerCase() === "completed" && docJson.payload?.revisionOfId) {
-    try {
-      await reconcileRevisionArchival(docJson);
-    } catch (error) {
-      if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
-    }
-    docJson = await loadSubmission(docJson.id) || docJson;
-  }
-  try {
-    docJson = await reconcileCompletedSuccessorForPredecessor(docJson);
-  } catch (error) {
-    if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
-  }
   const inline = wantsInlinePdf(req);
   res.setHeader("Cache-Control", "private, no-store");
   if (!canDownloadSplitPdf(req, docJson)) {
@@ -6667,6 +6669,22 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
       supportEmail,
       extraHtml: pdfRefreshFormHtml(docJson.id)
     });
+  }
+
+  // Reconcile only after the caller has proven access, and only for revisions
+  // flagged by this release. A bare PDF URL must not archive historical chains.
+  if (String(docJson.status || "").toLowerCase() === "completed" && docJson.payload?.revisionOfId && hasCompletionOutboxFlag(docJson)) {
+    try {
+      await reconcileRevisionArchival(docJson);
+    } catch (error) {
+      if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
+    }
+    docJson = await loadSubmission(docJson.id) || docJson;
+  }
+  try {
+    docJson = await reconcileCompletedSuccessorForPredecessor(docJson);
+  } catch (error) {
+    if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
   }
 
   const kind = pdfPurposeForDoc(docJson) === "final" ? "final" : "summary";
