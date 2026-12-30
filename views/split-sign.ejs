@@ -26,6 +26,11 @@
         <div><span class="small">Link expires</span><strong><%= signer.signerTokenExpiresAt || 'Not specified' %></strong></div>
       </div>
       <p class="small">Submission ID: <%= doc.id %></p>
+      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
+      <% } else if (doc.payload && doc.payload.revisionOfId) { %>
+        <p class="banner">This is a revised agreement. Sign this version; earlier pending invites for the previous draft no longer apply.</p>
+      <% } %>
     </div>
 
     <div class="card">
