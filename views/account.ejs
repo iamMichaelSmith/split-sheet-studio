@@ -128,7 +128,7 @@
           <div class="timeline-top">
             <div>
               <div class="stat-label">Song name</div>
-              <b><%= songName %></b>
+              <b><%= songName %><% const vaultVersion = Number(doc.payload && doc.payload.version); if (Number.isFinite(vaultVersion) && vaultVersion >= 1) { %> (v<%= Math.trunc(vaultVersion) %>)<% } %></b>
               <% const statusLabel = (typeof humanizeSplitStatus === 'function') ? humanizeSplitStatus(doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status) : (doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status); %>
               <div class="small">
                 <%= statusLabel %> · <%= doc.createdAt %> · ID <%= doc.id %>

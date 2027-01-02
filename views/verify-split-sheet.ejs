@@ -22,7 +22,7 @@
     <% } else if (record) { %>
       <div class="card">
         <div class="signer-summary-grid">
-          <div><span class="small">Song title</span><strong><%= record.songTitle %></strong></div>
+          <div><span class="small">Song title</span><strong><%= record.songTitle %><% if (record.version) { %> (v<%= record.version %>)<% } %></strong></div>
           <div><span class="small">Status</span><strong><%= record.completed ? 'Completed / signed' : record.status %></strong></div>
           <div><span class="small">Signed at</span><strong><%= record.signedAt || 'Not completed yet' %></strong></div>
           <div><span class="small">Contributors signed</span><strong><%= record.signedCount %>/<%= record.contributorCount %></strong></div>

@@ -14,20 +14,28 @@
     <%- include('partials/app-logo') %>
     <h1>Signature Submitted</h1>
     <div class="card">
-      <p><b>Song:</b> <%= doc.payload.songTitle %></p>
+      <p><b>Song:</b> <%= doc.payload.songTitle %><% if (doc.payload && doc.payload.version) { %> (v<%= doc.payload.version %>)<% } %></p>
       <p><b>Contributor:</b> <%= signer.legalName || signer.email %><%= signer.role ? ` (${signer.role})` : '' %></p>
       <p><b>Status:</b> <%= everyoneSigned ? 'Completed' : 'Pending remaining signer(s)' %></p>
       <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
         <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
       <% } %>
-      <p><%= message %></p>
+      <p id="packetMessage"><%= message %></p>
       <% if (everyoneSigned) { %>
-        <% if (emailResult && emailResult.ok) { %>
-          <p class="banner"><b>Delivery confirmed:</b> the completed packet was accepted by the email provider for every contributor.</p>
-        <% } else if (emailResult) { %>
-          <p class="form-error"><b>Email needs attention:</b> the packet is complete, but automatic delivery did not confirm successfully.</p>
-        <% } %>
-        <p><a href="<%= pdfDownloadPath(doc) %>">Download final PDF</a> · <a href="<%= typeof pdfViewPath === 'function' ? pdfViewPath(doc) : (pdfDownloadPath(doc) + '&view=1') %>">View final PDF</a></p>
+        <div id="packetStatus"
+          data-poll="<%= typeof packetPollUrl !== 'undefined' ? packetPollUrl : '' %>"
+          data-finalizing="<%= typeof finalizing !== 'undefined' && finalizing ? '1' : '0' %>"
+          data-pdf="<%= pdfDownloadPath(doc) %>"
+          data-view="<%= typeof pdfViewPath === 'function' ? pdfViewPath(doc) : (pdfDownloadPath(doc) + '&view=1') %>">
+          <% if (emailResult && emailResult.ok) { %>
+            <p class="banner" id="packetDelivery"><b>Delivery confirmed:</b> the completed packet was accepted by the email provider for every contributor.</p>
+          <% } else if (typeof finalizing !== 'undefined' && finalizing) { %>
+            <p class="banner" id="packetDelivery"><b>Finalizing your PDF…</b> The signed agreement is saved. The final PDF and email will appear here when they are ready.</p>
+          <% } else if (emailResult) { %>
+            <p class="form-error" id="packetDelivery"><b>Email needs attention:</b> the packet is complete, but automatic delivery did not confirm successfully.</p>
+          <% } %>
+          <p id="packetLinks" <%= (typeof finalizing !== 'undefined' && finalizing && !(typeof pdfReady !== 'undefined' && pdfReady)) ? 'hidden' : '' %>><a href="<%= pdfDownloadPath(doc) %>">Download final PDF</a> · <a href="<%= typeof pdfViewPath === 'function' ? pdfViewPath(doc) : (pdfDownloadPath(doc) + '&view=1') %>">View final PDF</a></p>
+        </div>
       <% } else { %>
         <p>You can close this page. The completed copy will be emailed automatically after the remaining contributor signs.</p>
       <% } %>
@@ -40,5 +48,53 @@
     </div>
     <p><a href="/">Back to home</a></p>
   </div>
+  <% if (everyoneSigned && typeof packetPollUrl !== 'undefined' && packetPollUrl && typeof finalizing !== 'undefined' && finalizing) { %>
+  <script nonce="<%= cspNonce %>">
+    (function () {
+      var root = document.getElementById("packetStatus");
+      if (!root) return;
+      var pollUrl = root.getAttribute("data-poll");
+      if (!pollUrl) return;
+      var message = document.getElementById("packetMessage");
+      var delivery = document.getElementById("packetDelivery");
+      var links = document.getElementById("packetLinks");
+      function showLinks() {
+        if (links) links.hidden = false;
+      }
+      function tick() {
+        fetch(pollUrl, { credentials: "same-origin", headers: { accept: "application/json" } })
+          .then(function (response) { return response.ok ? response.json() : null; })
+          .then(function (data) {
+            if (!data) {
+              setTimeout(tick, 1200);
+              return;
+            }
+            if (data.pdfReady) showLinks();
+            if (data.emailOk) {
+              if (message) message.textContent = "Submitted. The final packet was generated and emailed to every contributor.";
+              if (delivery) {
+                delivery.className = "banner";
+                delivery.innerHTML = "<b>Delivery confirmed:</b> the completed packet was accepted by the email provider for every contributor.";
+              }
+              showLinks();
+              return;
+            }
+            if (data.emailFailed) {
+              if (message) message.textContent = "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.";
+              if (delivery) {
+                delivery.className = "form-error";
+                delivery.innerHTML = "<b>Email needs attention:</b> the packet is complete, but automatic delivery did not confirm successfully.";
+              }
+              showLinks();
+              return;
+            }
+            setTimeout(tick, 1000);
+          })
+          .catch(function () { setTimeout(tick, 1500); });
+      }
+      tick();
+    })();
+  </script>
+  <% } %>
 </body>
 </html>

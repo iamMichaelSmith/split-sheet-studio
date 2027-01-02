@@ -1,9 +1,11 @@
 const net = require('node:net');
 const { once } = require('node:events');
 
-async function startSmtpSink() {
+async function startSmtpSink(options = {}) {
   const messages = [];
   const sockets = new Set();
+  const delayMs = Math.max(0, Number(options.delayMs || 0));
+  const delayMatch = options.delayMatch instanceof RegExp ? options.delayMatch : null;
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
@@ -19,11 +21,18 @@ async function startSmtpSink() {
         if (inData) {
           const end = buffer.indexOf('\r\n.\r\n');
           if (end < 0) return;
-          messages.push({ recipients: [...recipients], raw: buffer.slice(0, end) });
+          const raw = buffer.slice(0, end);
+          const capturedRecipients = [...recipients];
           buffer = buffer.slice(end + 5);
           inData = false;
           recipients = [];
-          socket.write('250 message captured locally\r\n');
+          const shouldDelay = delayMs > 0 && (!delayMatch || delayMatch.test(raw));
+          const finish = () => {
+            messages.push({ recipients: capturedRecipients, raw });
+            socket.write('250 message captured locally\r\n');
+          };
+          if (shouldDelay) setTimeout(finish, delayMs);
+          else finish();
           continue;
         }
         const end = buffer.indexOf('\r\n');

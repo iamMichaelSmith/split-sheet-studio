@@ -107,6 +107,11 @@ const {
   pdfFieldLabel
 } = require("./services/contributor-fields");
 const { csvCell } = require("./services/csv-format");
+const {
+  splitSheetSongLabel,
+  splitSheetVersionNumber,
+  splitSheetVersionSuffix
+} = require("./services/split-sheet-version");
 const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
 const { createMonitoring } = require("./services/monitoring");
 const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template-pdf");
@@ -946,12 +951,38 @@ function queueAcquisitionSignUp(req, method, nextPath = "") {
 function signerSuccessRenderModel(req, overrides = {}) {
   // Claim path enrolls as invited conversion and avoids Google Ads sign_up.
   const vaultNext = encodeURIComponent("/account/claim-sheets?claim=1&tab=vault");
+  const doc = overrides.doc;
+  const emailResult = overrides.emailResult;
+  const finalizing = Boolean(overrides.everyoneSigned && doc && completionPacketStillPending(doc) && !emailResult?.ok);
   return {
     showVaultSignupCta: !req.webUser?.id,
     signupVaultUrl: `/signup?next=${vaultNext}`,
     fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
-    ...overrides
+    finalizing,
+    packetPollUrl: doc ? `/split-sheet/${encodeURIComponent(doc.id)}/packet-status` : "",
+    pdfReady: Boolean(doc && fs.existsSync(splitPdfPath(doc.id)) && String(doc.payload?.auditChecksum || "").trim()),
+    ...overrides,
+    finalizing: overrides.finalizing == null ? finalizing : overrides.finalizing
   };
+}
+
+function signerCompletionMessage({ alreadySigned, everyoneSigned, emailResult, finalizing }) {
+  if (alreadySigned) {
+    if (everyoneSigned && (finalizing || emailResult?.pending)) {
+      return "Your signature was already submitted. Finalizing your PDF…";
+    }
+    return "Your signature was already submitted. No duplicate signature was created.";
+  }
+  if (!everyoneSigned) {
+    return "Submitted. Your signature is saved. We are waiting on the remaining signer(s).";
+  }
+  if (emailResult?.ok) {
+    return "Submitted. The final packet was generated and emailed to every contributor.";
+  }
+  if (finalizing || emailResult?.pending) {
+    return "Submitted. Finalizing your PDF…";
+  }
+  return "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.";
 }
 
 function queueGaEvent(req, name, params = {}) {
@@ -1089,6 +1120,44 @@ async function loadSubmission(id) {
   return submissionStore.getSubmission(id);
 }
 
+async function saveCompletionPacketState(doc) {
+  const latest = await loadSubmission(doc.id);
+  if (!latest) {
+    await saveSubmissionRow(doc);
+    return doc;
+  }
+  latest.payload = latest.payload || {};
+  doc.payload = doc.payload || {};
+  for (const key of [
+    "auditChecksum",
+    "completionEmailDelivery",
+    "completionOutbox",
+    "finalPdfStorage",
+    "verificationUrl",
+    "verificationId",
+    "version",
+    "lastCompletionEmailResentAt"
+  ]) {
+    if (doc.payload[key] !== undefined) latest.payload[key] = doc.payload[key];
+  }
+  const latestTrail = Array.isArray(latest.payload.auditTrail) ? latest.payload.auditTrail : [];
+  const seen = new Set(latestTrail.map((event) => JSON.stringify(event)));
+  for (const event of doc.payload.auditTrail || []) {
+    const key = JSON.stringify(event);
+    if (!seen.has(key)) {
+      latestTrail.push(event);
+      seen.add(key);
+    }
+  }
+  latest.payload.auditTrail = latestTrail;
+  latest.updatedAt = nowIso();
+  await saveSubmissionRow(latest);
+  doc.payload = latest.payload;
+  doc.updatedAt = latest.updatedAt;
+  doc.status = latest.status;
+  return latest;
+}
+
 async function saveSubmissionRow(row) {
   return submissionStore.saveSubmission(row);
 }
@@ -1209,6 +1278,26 @@ async function requireAvailableSplitSheetUsage(user) {
 
 async function nextSplitVersion(songTitle) {
   return submissionStore.nextSplitVersion(songTitle);
+}
+
+async function nextSplitVersionExcluding(songTitle, excludeId) {
+  const normalized = String(songTitle || "").trim().toLowerCase();
+  if (!normalized) return 1;
+  const all = await submissionStore.listSubmissions({ type: "split-sheet" });
+  const matches = all.filter((submission) =>
+    submission.id !== excludeId &&
+    submission.status !== "draft" &&
+    String(submission.payload?.songTitle || "").trim().toLowerCase() === normalized
+  );
+  const maxVersion = matches.reduce((max, submission) => Math.max(max, Number(submission.payload?.version || 1)), 0);
+  return maxVersion + 1;
+}
+
+async function ensureSplitSheetVersion(doc) {
+  if (!doc?.payload) return doc;
+  if (splitSheetVersionNumber(doc.payload)) return doc;
+  doc.payload.version = await nextSplitVersionExcluding(doc.payload.songTitle, doc.id);
+  return doc;
 }
 
 function splitPdfPath(id) {
@@ -1897,9 +1986,10 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
 
 async function generateFinalSplitPdf(docJson) {
   const outPath = splitPdfPath(docJson.id);
+  const tempPath = `${outPath}.${process.pid}.${Date.now()}.tmp`;
   const branding = await resolveOwnerPdfBranding(docJson);
   const pdf = new PDFDocument({ margin: 24 });
-  const stream = fs.createWriteStream(outPath);
+  const stream = fs.createWriteStream(tempPath);
   pdf.pipe(stream);
   const verificationQrPng = await buildQrPngBuffer(verificationUrlFor(docJson, baseUrl), { width: 144 });
   const { auditChecksum } = renderSplitSheetPdf(pdf, docJson, {
@@ -1912,6 +2002,7 @@ async function generateFinalSplitPdf(docJson) {
   return new Promise((resolve, reject) => {
     stream.on("finish", async () => {
       try {
+        fs.renameSync(tempPath, outPath);
         let storage = null;
         if (pdfStorageMode === "s3") {
           const key = splitPdfS3Key(docJson.id);
@@ -1943,7 +2034,10 @@ async function generateFinalSplitPdf(docJson) {
         reject(error);
       }
     });
-    stream.on("error", reject);
+    stream.on("error", (error) => {
+      try { fs.unlinkSync(tempPath); } catch {}
+      reject(error);
+    });
   });
 }
 
@@ -1999,22 +2093,29 @@ async function storedFinalPdfMissing(docJson) {
 async function regenerateMissingFinalPdf(docJson) {
   const existing = finalPdfRegenInFlight.get(docJson.id);
   if (existing) return existing;
-  const work = (async () => {
-    const expectedUpdatedAt = docJson.updatedAt;
-    const recordedChecksum = String(docJson.payload?.auditChecksum || "").trim();
-    const regenerated = await generateFinalSplitPdf(docJson);
-    docJson.payload = docJson.payload || {};
+  const work = withCompletionOutboxLock(docJson.id, async () => {
+    const latest = await loadSubmission(docJson.id) || docJson;
+    if (fs.existsSync(splitPdfPath(latest.id)) && String(latest.payload?.auditChecksum || "").trim()) {
+      Object.assign(docJson, latest);
+      return { outPath: splitPdfPath(latest.id), auditChecksum: latest.payload.auditChecksum };
+    }
+    const expectedUpdatedAt = latest.updatedAt;
+    const recordedChecksum = String(latest.payload?.auditChecksum || "").trim();
+    const regenerated = await generateFinalSplitPdf(latest);
+    latest.payload = latest.payload || {};
     if (!recordedChecksum) {
-      docJson.payload.auditChecksum = regenerated.auditChecksum;
+      latest.payload.auditChecksum = regenerated.auditChecksum;
     }
-    docJson.updatedAt = nowIso();
-    const saved = await saveSubmissionIfUnchanged(docJson, expectedUpdatedAt);
+    latest.updatedAt = nowIso();
+    const saved = await saveSubmissionIfUnchanged(latest, expectedUpdatedAt);
+    if (saved) await saveCompletionPacketState(latest);
     if (!saved) {
-      const latest = await loadSubmission(docJson.id);
-      if (latest) Object.assign(docJson, latest);
+      const reloaded = await loadSubmission(latest.id);
+      if (reloaded) Object.assign(latest, reloaded);
     }
+    Object.assign(docJson, latest);
     return regenerated;
-  })();
+  });
   finalPdfRegenInFlight.set(docJson.id, work);
   try {
     return await work;
@@ -2944,6 +3045,7 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   ]);
   const finalPdf = splitPdfPath(doc.id);
   // Never rewrite an already issued final PDF just because completion is retried.
+  await ensureSplitSheetVersion(doc);
   const alreadyIssued = Boolean(String(doc.payload.auditChecksum || "").trim()) && fs.existsSync(finalPdf);
   if (!alreadyIssued) {
     const { auditChecksum } = await generateFinalSplitPdf(doc);
@@ -2953,7 +3055,7 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   // Retries must not duplicate a successful completion email.
   const prior = doc.payload.completionEmailDelivery;
   if (auditType === "completion-email-sent" && prior?.ok) {
-    await saveSubmissionRow(doc);
+    await saveCompletionPacketState(doc);
     await reconcileRevisionArchival(doc);
     if (doc.payload?.completionOutbox && !(await predecessorsNeedArchival(doc))) {
       await markCompletionOutboxProgress(doc, { done: true });
@@ -2965,12 +3067,12 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
     testInjectArchiveFailure("after-archive-before-email");
   }
   const emailResult = await sendEmail({
-    subject: `${subjectPrefix} - ${doc.payload.songTitle} (v${doc.payload.version})`,
+    subject: `${subjectPrefix} - ${doc.payload.songTitle}${splitSheetVersionSuffix(doc.payload)}`,
     to: recipients,
     html: completionEmailHtml({
       title,
       id: doc.id,
-      songLabel: `Song: ${doc.payload.songTitle} (v${doc.payload.version})`,
+      songLabel: splitSheetSongLabel(doc.payload.songTitle, doc.payload),
       downloadUrl: pdfDownloadUrl(doc),
       recipients,
       revisionUrl: revisionUrlFor(doc),
@@ -2984,7 +3086,7 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   }
   appendAuditEvent(doc, { type: auditType, deliveryStatus: emailResult.ok ? "sent" : "failed" });
   doc.updatedAt = nowIso();
-  await saveSubmissionRow(doc);
+  await saveCompletionPacketState(doc);
   await reconcileRevisionArchival(doc);
   return { emailResult, recipients };
 }
@@ -3090,6 +3192,66 @@ async function recoverInterruptedRevisionCompletion(doc, emailMeta = {}) {
     }
     return { doc: latest, emailResult };
   });
+}
+
+const completionPacketJobs = new Map();
+
+function completionPacketStillPending(doc) {
+  if (!doc || String(doc.status || "").toLowerCase() !== "completed") return false;
+  if (!hasCompletionOutboxFlag(doc)) return false;
+  if (doc.payload?.completionOutbox?.done === true) return false;
+  return !doc.payload?.completionEmailDelivery?.ok;
+}
+
+function scheduleCompletionPacket(docId, emailMeta = {}) {
+  const key = String(docId || "");
+  if (!key) return Promise.resolve();
+  const existing = completionPacketJobs.get(key);
+  if (existing) return existing;
+  const job = (async () => {
+    let delayMs = 40;
+    for (let attempt = 0; attempt < COMPLETION_OUTBOX_MAX_ATTEMPTS; attempt += 1) {
+      try {
+        const doc = await loadSubmission(key);
+        if (!doc || !completionPacketStillPending(doc)) return;
+        await recoverInterruptedRevisionCompletion(doc, emailMeta);
+        const latest = await loadSubmission(key);
+        if (!latest || !completionPacketStillPending(latest)) return;
+      } catch (error) {
+        if (error?.code !== "INJECTED_ARCHIVE_FAILURE") {
+          console.error(JSON.stringify({
+            event: "completion_packet_job_failed",
+            docId: key,
+            attempt: attempt + 1,
+            code: error.code || "exception",
+            message: error.message || String(error)
+          }));
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      delayMs = Math.min(delayMs * 2, 1500);
+    }
+  })().finally(() => {
+    if (completionPacketJobs.get(key) === job) completionPacketJobs.delete(key);
+  });
+  completionPacketJobs.set(key, job);
+  return job;
+}
+
+async function commitCompletionAndSchedulePacket(doc, emailMeta = {}) {
+  const hadVersion = Boolean(splitSheetVersionNumber(doc?.payload));
+  await ensureSplitSheetVersion(doc);
+  if (!hadVersion && splitSheetVersionNumber(doc?.payload)) {
+    doc.updatedAt = nowIso();
+    await saveSubmissionRow(doc);
+  }
+  await reconcileRevisionArchival(doc);
+  scheduleCompletionPacket(doc.id, emailMeta);
+  return doc;
+}
+
+function completionFinalizingResult() {
+  return { ok: false, pending: true, reason: "finalizing" };
 }
 
 let completionSweepRunning = false;
@@ -3750,7 +3912,7 @@ async function createSplitSheetSubmission(input, req) {
     let proposalEmailResult = { ok: true, skipped: true, reason: "no_creation_recipients" };
     if (creationRecipients.length) {
       proposalEmailResult = await sendEmail({
-        subject: `Split Sheet Created - ${payload.songTitle} (v${payload.version})`,
+        subject: `Split Sheet Created - ${payload.songTitle}${splitSheetVersionSuffix(payload)}`,
         to: creationRecipients,
         html: `<h2>Split Sheet Created</h2><p>ID: ${escapeHtml(saved.id)}</p><p>Song: ${escapeHtml(payload.songTitle)}</p><p>Rights covered: ${escapeHtml(rightsScopeLabel(payload.rightsScope))}</p><p>Version: ${payload.version}</p>${payload.revisionOfId ? `<p><b>Revision:</b> This is a revised request for submission ${escapeHtml(payload.revisionOfId)}. The previous completed PDF remains preserved until this version is fully signed.</p>` : ""}<p>Status: Pending signatures</p><p>Remote invitees received a secure review-and-sign link. In-studio signatures already collected stay on this document.</p><p><a href="${pdfDownloadUrl(saved)}">Download Current PDF Summary</a></p><p>Studio QR sign link: <a href="${escapeHtml(sessionSignUrl(saved, baseUrl))}">${escapeHtml(sessionSignUrl(saved, baseUrl))}</a></p><p><b>Notified:</b> ${creationRecipients.map(escapeHtml).join(", ")}</p>`
       });
@@ -3778,12 +3940,12 @@ async function createSplitSheetSubmission(input, req) {
     // Archive superseded sources at completion time, before PDF/email side effects.
     // Generate the final PDF once inside sendCompletedSplitSheetPacket so the printed
     // record checksum matches the stored auditChecksum.
-    await archiveSupersededSourceIfRevisionComplete(saved);
     await saveApprovedCollaboratorsFromCompletedSplit(saved);
-    ({ emailResult } = await recoverInterruptedRevisionCompletion(saved, {
+    await commitCompletionAndSchedulePacket(saved, {
       title: "Split Sheet Completed",
       subjectPrefix: "Split Sheet Complete"
-    }));
+    });
+    emailResult = completionFinalizingResult();
   }
 
   return { saved, payload, collectByInvite, emailResult };
@@ -5675,8 +5837,9 @@ app.get("/api/split-sheets/:id", requireApiAuth, authenticatedApiLimiter, async 
     return apiError(res, 403, "You do not have access to this split sheet.");
   }
   // Converge interrupted completion archival and missing completion email.
-  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.revisionOfId && hasCompletionOutboxFlag(doc)) {
+  if (String(doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(doc) && doc.payload?.completionOutbox?.done !== true) {
     try {
+      await scheduleCompletionPacket(doc.id);
       ({ doc } = await recoverInterruptedRevisionCompletion(doc));
     } catch (error) {
       if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
@@ -5760,6 +5923,7 @@ app.post("/api/split-sheets", requireApiAuth, splitFinalizeLimiter, async (req, 
       ok: true,
       splitSheet: splitSheetSummary(result.saved),
       emailResult: result.emailResult,
+      finalizing: Boolean(result.emailResult?.pending),
       qr
     });
   } catch (error) {
@@ -5909,6 +6073,7 @@ app.post("/split-sheet/check-in", splitSheetSubmitLimiter, requireWebAuth, async
     date: values.date,
     notes: values.notes,
     rightsScope: values.rightsScope,
+    version: await nextSplitVersion(songTitle),
     contributors: [],
     checkInParticipants: []
   });
@@ -6014,6 +6179,7 @@ app.post("/split-sheet/check-in/:id/lock", requireWebAuth, async (req, res) => {
       ensureSessionSignToken: (payload) => ensureSessionQrOnPayload(payload)
     });
     stampAgreementBinding(locked.payload);
+    await ensureSplitSheetVersion(locked);
     appendAuditEvent(locked, { type: "checkin-session-locked" });
     locked.updatedAt = nowIso();
     await saveSubmissionRow(locked);
@@ -6175,6 +6341,8 @@ app.post("/split-sheet", splitSheetSubmitLimiter, requireWebAuth, async (req, re
       status: saved.status,
       collectSignaturesByInvite: collectByInvite,
       emailResult,
+      finalizing: Boolean(emailResult?.pending),
+      packetPollUrl: saved.status === "completed" ? `/split-sheet/${encodeURIComponent(saved.id)}/packet-status` : "",
       qr,
       clearDraftKey: `splitSheetDraft.v2.${req.webUser.id}.${payload.revisionOfId || 'new'}`
     });
@@ -6209,13 +6377,20 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
   }
 
   if (signer.signedAt) {
+    if (doc.status === "completed" && completionPacketStillPending(doc)) {
+      scheduleCompletionPacket(doc.id, { title: "All Signatures Completed", subjectPrefix: "Completed Split Sheet" });
+    }
+    const emailResult = doc.payload?.completionEmailDelivery || (completionPacketStillPending(doc) ? completionFinalizingResult() : null);
     return res.render("split-sign-success", signerSuccessRenderModel(req, {
       doc,
       signer,
       everyoneSigned: doc.status === "completed",
-      emailResult: doc.payload?.completionEmailDelivery || null,
+      emailResult,
+      packetPollUrl: `/split-sheet/${encodeURIComponent(doc.id)}/packet-status?signer=${encodeURIComponent(req.params.token)}`,
       message: doc.status === "completed"
-        ? "Your signature is already saved and the completed split sheet has been issued."
+        ? (completionPacketStillPending(doc)
+          ? "Your signature is already saved. Finalizing your PDF…"
+          : "Your signature is already saved and the completed split sheet has been issued.")
         : "Your signature is already saved. We are waiting on the remaining contributor(s)."
     }));
   }
@@ -6502,12 +6677,14 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
   if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
     // Archive prior agreements at completion time, before PDF/email side effects.
-    // alreadySigned retries converge interrupted archival and missing completion mail.
+    // alreadySigned retries converge interrupted archival; PDF and email continue in the background.
     try {
-      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+      await commitCompletionAndSchedulePacket(mutation.doc, {
         title: "All Signatures Completed",
         subjectPrefix: "Completed Split Sheet"
-      }));
+      });
+      mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+      emailResult = mutation.doc.payload?.completionEmailDelivery || completionFinalizingResult();
     } catch (error) {
       if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
         return res.status(500).render("auth-message", {
@@ -6526,18 +6703,20 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
 
   const signer = (mutation.doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token) || mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
+  const finalizing = everyoneSigned && completionPacketStillPending(mutation.doc);
   res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
     emailResult,
-    message: mutation.alreadySigned
-      ? "Your signature was already submitted. No duplicate signature was created."
-      : everyoneSigned
-      ? (emailResult?.ok
-        ? "Submitted. The final packet was generated and emailed to every contributor."
-        : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
-      : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
+    finalizing,
+    packetPollUrl: `/split-sheet/${encodeURIComponent(mutation.doc.id)}/packet-status?signer=${encodeURIComponent(req.params.token)}`,
+    message: signerCompletionMessage({
+      alreadySigned: mutation.alreadySigned,
+      everyoneSigned,
+      emailResult,
+      finalizing
+    })
   }));
 });
 
@@ -6569,12 +6748,16 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     });
   }
   if (doc.status === "completed") {
+    if (completionPacketStillPending(doc)) {
+      scheduleCompletionPacket(doc.id, { title: "All Signatures Completed", subjectPrefix: "Completed Split Sheet" });
+    }
     return res.render("split-sign-success", signerSuccessRenderModel(req, {
       doc,
       signer: (doc.payload.contributors || [])[0] || {},
       everyoneSigned: true,
-      emailResult: doc.payload?.completionEmailDelivery || null,
-      message: "This split sheet is already fully signed."
+      emailResult: doc.payload?.completionEmailDelivery || (completionPacketStillPending(doc) ? completionFinalizingResult() : null),
+      packetPollUrl: `/split-sheet/${encodeURIComponent(doc.id)}/packet-status?session=${encodeURIComponent(req.params.token)}`,
+      message: completionPacketStillPending(doc) ? "Finalizing your PDF…" : "This split sheet is already fully signed."
     }));
   }
 
@@ -6959,10 +7142,12 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
   if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
     try {
-      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+      await commitCompletionAndSchedulePacket(mutation.doc, {
         title: "All Signatures Completed",
         subjectPrefix: "Completed Split Sheet"
-      }));
+      });
+      mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+      emailResult = mutation.doc.payload?.completionEmailDelivery || completionFinalizingResult();
     } catch (error) {
       if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
         return res.status(500).render("auth-message", {
@@ -6981,19 +7166,49 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
 
   const signer = mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
+  const finalizing = everyoneSigned && completionPacketStillPending(mutation.doc);
   return res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
     emailResult,
-    message: mutation.alreadySigned
-      ? "Your signature was already submitted. No duplicate signature was created."
-      : everyoneSigned
-        ? (emailResult?.ok
-          ? "Submitted. The final packet was generated and emailed to every contributor."
-          : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
-        : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
+    finalizing,
+    packetPollUrl: `/split-sheet/${encodeURIComponent(mutation.doc.id)}/packet-status?session=${encodeURIComponent(req.params.token)}`,
+    message: signerCompletionMessage({
+      alreadySigned: mutation.alreadySigned,
+      everyoneSigned,
+      emailResult,
+      finalizing
+    })
   }));
+});
+
+app.get("/split-sheet/:id/packet-status", signerViewLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).json({ ok: false, error: "not_found" });
+  const signerToken = String(req.query.signer || "");
+  const sessionToken = String(req.query.session || "");
+  const signerOk = signerToken && (doc.payload?.contributors || []).some((contributor) => contributor.signerToken === signerToken);
+  const sessionOk = sessionToken && sessionTokensEqual(doc.payload?.sessionSignToken, sessionToken);
+  const ownerOk = req.webUser && canAccessSplitSheet(doc, req.webUser);
+  if (!signerOk && !sessionOk && !ownerOk) {
+    return res.status(403).json({ ok: false, error: "forbidden" });
+  }
+  if (completionPacketStillPending(doc)) {
+    scheduleCompletionPacket(doc.id, { title: "All Signatures Completed", subjectPrefix: "Completed Split Sheet" });
+  }
+  const latest = await loadSubmission(doc.id) || doc;
+  const pdfReady = fs.existsSync(splitPdfPath(latest.id)) && Boolean(String(latest.payload?.auditChecksum || "").trim());
+  const delivery = latest.payload?.completionEmailDelivery || null;
+  return res.json({
+    ok: true,
+    status: latest.status,
+    pdfReady,
+    emailOk: Boolean(delivery?.ok),
+    emailFailed: Boolean(delivery && delivery.ok === false && !delivery.pending),
+    finalizing: completionPacketStillPending(latest),
+    version: splitSheetVersionNumber(latest.payload)
+  });
 });
 
 app.get("/verify/split-sheet/:id", splitSheetPublicLimiter, async (req, res) => {
@@ -7126,6 +7341,14 @@ app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
   }
 
   const kind = pdfPurposeForDoc(docJson) === "final" ? "final" : "summary";
+  if (String(docJson.status || "").toLowerCase() === "completed" && completionPacketStillPending(docJson) && !fs.existsSync(splitPdfPath(docJson.id))) {
+    scheduleCompletionPacket(docJson.id, { title: "All Signatures Completed", subjectPrefix: "Completed Split Sheet" });
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && !fs.existsSync(splitPdfPath(docJson.id))) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    docJson = await loadSubmission(docJson.id) || docJson;
+  }
   if (await sendLocalFinalPdf(res, docJson, inline)) return;
   let storageTransient = false;
   try {
