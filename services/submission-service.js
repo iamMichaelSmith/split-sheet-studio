@@ -10,6 +10,15 @@ function parseJson(value, fallback) {
   }
 }
 
+function syncCheckInColumns(submission = {}) {
+  const payload = submission.payload || {};
+  return {
+    checkInToken: payload.checkInToken || submission.checkInToken || null,
+    checkInExpiresAt: payload.checkInExpiresAt || submission.checkInExpiresAt || null,
+    checkInClosedAt: payload.checkInClosedAt || submission.checkInClosedAt || null
+  };
+}
+
 function rowToSubmission(row) {
   if (!row) return null;
   return {
@@ -23,11 +32,15 @@ function rowToSubmission(row) {
     ip: row.ip || "",
     userAgent: row.user_agent || "",
     lastReminderRun: parseJson(row.last_reminder_run_json, null),
+    checkInToken: row.checkin_token || null,
+    checkInExpiresAt: row.checkin_expires_at || null,
+    checkInClosedAt: row.checkin_closed_at || null,
     payload: parseJson(row.payload_json, {})
   };
 }
 
 function submissionToRow(submission) {
+  const checkIn = syncCheckInColumns(submission);
   return {
     id: submission.id,
     type: submission.type,
@@ -39,6 +52,9 @@ function submissionToRow(submission) {
     ip: submission.ip || "",
     userAgent: submission.userAgent || "",
     lastReminderRunJson: submission.lastReminderRun ? JSON.stringify(submission.lastReminderRun) : null,
+    checkInToken: checkIn.checkInToken,
+    checkInExpiresAt: checkIn.checkInExpiresAt,
+    checkInClosedAt: checkIn.checkInClosedAt,
     payloadJson: JSON.stringify(submission.payload || {})
   };
 }
@@ -67,16 +83,27 @@ function createSqliteAdapter(db) {
     CREATE INDEX IF NOT EXISTS idx_submissions_updated_at ON submissions(updated_at);
   `);
 
+  // Additive check-in lookup columns (payload remains source of truth for participants).
+  const sqliteColumns = new Set(db.prepare(`PRAGMA table_info(submissions)`).all().map((row) => row.name));
+  for (const column of ["checkin_token", "checkin_expires_at", "checkin_closed_at"]) {
+    if (!sqliteColumns.has(column)) {
+      db.exec(`ALTER TABLE submissions ADD COLUMN ${column} TEXT`);
+    }
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_submissions_checkin_token ON submissions(checkin_token)`);
+
   const getByIdStmt = db.prepare(`SELECT * FROM submissions WHERE id = ?`);
   const deleteByIdStmt = db.prepare(`DELETE FROM submissions WHERE id = ?`);
   const upsertStmt = db.prepare(`
     INSERT INTO submissions (
       id, type, status, owner_user_id, owner_email,
-      created_at, updated_at, ip, user_agent, last_reminder_run_json, payload_json
+      created_at, updated_at, ip, user_agent, last_reminder_run_json, payload_json,
+      checkin_token, checkin_expires_at, checkin_closed_at
     )
     VALUES (
       @id, @type, @status, @ownerUserId, @ownerEmail,
-      @createdAt, @updatedAt, @ip, @userAgent, @lastReminderRunJson, @payloadJson
+      @createdAt, @updatedAt, @ip, @userAgent, @lastReminderRunJson, @payloadJson,
+      @checkInToken, @checkInExpiresAt, @checkInClosedAt
     )
     ON CONFLICT(id) DO UPDATE SET
       type = excluded.type,
@@ -88,7 +115,10 @@ function createSqliteAdapter(db) {
       ip = excluded.ip,
       user_agent = excluded.user_agent,
       last_reminder_run_json = excluded.last_reminder_run_json,
-      payload_json = excluded.payload_json
+      payload_json = excluded.payload_json,
+      checkin_token = excluded.checkin_token,
+      checkin_expires_at = excluded.checkin_expires_at,
+      checkin_closed_at = excluded.checkin_closed_at
   `);
   const importStmt = db.prepare(`
     INSERT OR IGNORE INTO submissions (
@@ -146,7 +176,10 @@ function createSqliteAdapter(db) {
           ip = @ip,
           user_agent = @userAgent,
           last_reminder_run_json = @lastReminderRunJson,
-          payload_json = @payloadJson
+          payload_json = @payloadJson,
+          checkin_token = @checkInToken,
+          checkin_expires_at = @checkInExpiresAt,
+          checkin_closed_at = @checkInClosedAt
         WHERE id = @id AND updated_at = @expectedUpdatedAt
       `).run({ ...row, expectedUpdatedAt });
       if (result.changes < 1) return null;
@@ -194,7 +227,10 @@ function createSqliteAdapter(db) {
                 ip = @ip,
                 user_agent = @userAgent,
                 last_reminder_run_json = @lastReminderRunJson,
-                payload_json = @payloadJson
+                payload_json = @payloadJson,
+                checkin_token = @checkInToken,
+                checkin_expires_at = @checkInExpiresAt,
+                checkin_closed_at = @checkInClosedAt
               WHERE id = @id AND updated_at = @expectedUpdatedAt
             `).run({ ...row, expectedUpdatedAt });
             if (result.changes < 1) return null;
@@ -242,6 +278,10 @@ function createPostgresAdapter(pool) {
       CREATE INDEX IF NOT EXISTS idx_submissions_created_at ON submissions(created_at);
       CREATE INDEX IF NOT EXISTS idx_submissions_updated_at ON submissions(updated_at);
     `);
+    await pool.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS checkin_token TEXT`);
+    await pool.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS checkin_expires_at TEXT`);
+    await pool.query(`ALTER TABLE submissions ADD COLUMN IF NOT EXISTS checkin_closed_at TEXT`);
+    await pool.query(`CREATE INDEX IF NOT EXISTS idx_submissions_checkin_token ON submissions(checkin_token)`);
   })();
 
   return {

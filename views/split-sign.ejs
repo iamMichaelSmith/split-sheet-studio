@@ -10,32 +10,29 @@
   <%- include('partials/site-icons') %>
 </head>
 <body>
-  <div class="wrap signer-wrap">
+  <div class="wrap signer-wrap signer-compact">
     <div class="signer-hero">
       <%- include('partials/app-logo') %>
       <span class="landing-kicker">Secure remote signature</span>
-      <h1>Review and sign your split</h1>
-      <p>No account is required. Review every percentage below, add your details, and sign with this secure invitation link. You can create a free account afterward if you want a vault copy.</p>
+      <h1>Sign <%= doc.payload.songTitle %></h1>
+      <p class="signer-share-summary">
+        Signing as <b><%= signer.legalName || signer.email %></b>
+        <% if (doc.payload.rightsScope !== 'master') { %>
+          · writer <b><%= signer.writerShare %>%</b>, publisher <b><%= signer.publisherShare %>%</b>
+        <% } %>
+        <% if (doc.payload.rightsScope === 'master' || doc.payload.rightsScope === 'composition-and-master') { %>
+          · master <b><%= signer.masterShare %>%</b>
+        <% } %>
+      </p>
+      <p class="small">No account is required. Review the percentages, add your details, and sign with this secure invitation link.</p>
     </div>
 
-    <div class="card">
-      <div class="signer-summary-grid">
-        <div><span class="small">Song</span><strong><%= doc.payload.songTitle %></strong></div>
-        <div><span class="small">You are signing as</span><strong><%= signer.legalName || signer.email %><%= signer.role ? ` · ${signer.role}` : '' %></strong></div>
-        <div><span class="small">Rights covered</span><strong><%= doc.payload.rightsScope === 'master' ? 'Master recording ownership' : (doc.payload.rightsScope === 'composition-and-master' ? 'Songwriting/publishing and master ownership' : 'Songwriting and publishing') %></strong></div>
-        <div><span class="small">Link expires</span><strong><%= signer.signerTokenExpiresAt || 'Not specified' %></strong></div>
-      </div>
-      <p class="small">Submission ID: <%= doc.id %></p>
-      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
-        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
-      <% } else if (doc.payload && doc.payload.revisionOfId) { %>
-        <p class="banner">This is a revised agreement. Sign this version; earlier pending invites for the previous draft no longer apply.</p>
-      <% } %>
-    </div>
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+    <% if (success) { %><div class="card banner"><b><%= success %></b></div><% } %>
 
-    <div class="card">
-      <h2>Proposed ownership</h2>
-      <p class="small">The final PDF will not be issued until every contributor confirms and signs.</p>
+    <details class="card signer-agreement-details">
+      <summary>Review full split and agreement</summary>
+      <p class="small">Rights: <%= doc.payload.rightsScope === 'master' ? 'Master recording ownership' : (doc.payload.rightsScope === 'composition-and-master' ? 'Songwriting/publishing and master ownership' : 'Songwriting and publishing') %>. Link expires <%= signer.signerTokenExpiresAt || 'Not specified' %>.</p>
       <div class="signer-split-list">
         <% (doc.payload.contributors || []).forEach(function(row){ %>
           <div class="signer-split-row <%= row.email === signer.email ? 'current-signer' : '' %>">
@@ -51,51 +48,56 @@
           </div>
         <% }) %>
       </div>
-    </div>
-
-    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
-    <% if (success) { %><div class="card banner"><b><%= success %></b></div><% } %>
+      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
+      <% } else if (doc.payload && doc.payload.revisionOfId) { %>
+        <p class="banner">This is a revised agreement. Sign this version; earlier pending invites for the previous draft no longer apply.</p>
+      <% } %>
+    </details>
 
     <form method="post" class="card signer-form" id="signerForm">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
-      <h2>Confirm and sign</h2>
-      <p class="small">Complete any missing contributor details first. These details will appear in the final locked split sheet PDF. Phone and address are optional.</p>
-      <div class="row">
-        <div><label>Legal name</label><input name="legalName" value="<%= signer.legalName || '' %>" required autocomplete="name"></div>
-        <div><label>Stage name</label><input name="stageName" value="<%= signer.stageName || '' %>" autocomplete="nickname"></div>
-      </div>
-      <div class="row">
-        <div><label>Role</label><input name="role" value="<%= signer.role || '' %>" required placeholder="artist / producer / writer"></div>
-        <div></div>
-      </div>
-      <div class="row">
-        <div><label>Email</label><input type="email" value="<%= signer.email || '' %>" readonly></div>
-        <div><label>Phone <span class="field-optional">(optional)</span></label><input name="phone" value="<%= signer.phone || '' %>" autocomplete="tel"></div>
-      </div>
-      <label>Address <span class="field-optional">(optional)</span></label>
-      <input name="address" value="<%= signer.address || '' %>" autocomplete="street-address">
+
+      <label class="label-required" for="signer-legalName">Legal name</label>
+      <input id="signer-legalName" name="legalName" value="<%= signer.legalName || '' %>" required autocomplete="name">
+
+      <label for="signer-stageName">Stage name <span class="field-optional">(optional)</span></label>
+      <input id="signer-stageName" name="stageName" value="<%= signer.stageName || '' %>" autocomplete="nickname">
+
+      <label class="label-required" for="signer-role">Role</label>
+      <input id="signer-role" name="role" value="<%= signer.role || '' %>" required placeholder="artist / producer / writer">
+
+      <label for="signer-email">Email</label>
+      <input id="signer-email" type="email" value="<%= signer.email || '' %>" readonly>
+
+      <label for="signer-phone">Phone <span class="field-optional">(optional)</span></label>
+      <input id="signer-phone" name="phone" value="<%= signer.phone || '' %>" autocomplete="tel">
+
+      <label for="signer-address">Address <span class="field-optional">(optional)</span></label>
+      <input id="signer-address" name="address" value="<%= signer.address || '' %>" autocomplete="street-address">
+
       <%- include('partials/contributor-choice-fields', { fieldValues: signer, fieldsRequired: true, showPublisher: doc.payload.rightsScope !== 'master', fieldIdPrefix: 'signer' }) %>
 
-      <label class="agreement-check">
-        <input type="checkbox" name="agreeToSplits" value="yes" required>
-        <span>I reviewed the complete split above and agree that the percentages shown for me and the other contributors are accurate.</span>
+      <label class="agreement-check" for="signer-agreeToSplits">
+        <input id="signer-agreeToSplits" type="checkbox" name="agreeToSplits" value="yes" required>
+        <span>I reviewed the complete split and agree the percentages shown are accurate.</span>
       </label>
 
-      <label>Type your full legal name</label>
-      <input name="typedSignatureName" value="<%= signer.typedSignatureName || signer.legalName || '' %>" required autocomplete="name">
+      <label class="label-required" for="signer-typedSignatureName">Type your full legal name</label>
+      <input id="signer-typedSignatureName" name="typedSignatureName" value="<%= signer.typedSignatureName || signer.legalName || '' %>" required autocomplete="name">
 
       <h3>Draw your signature</h3>
-      <div class="sig-wrap signer-canvas"><canvas id="sig" class="sig"></canvas><span class="sig-hint" id="sig-hint">Draw signature here</span></div>
+      <div class="sig-wrap signer-canvas"><canvas id="sig" class="sig" aria-label="Signature pad"></canvas><span class="sig-hint" id="sig-hint">Draw signature here</span></div>
       <input type="hidden" id="signatureData" name="signatureData" value="<%= signer.signatureData || '' %>">
       <div class="inline-actions"><button type="button" id="clearSig" class="secondary-button">Clear signature</button></div>
 
-      <label class="agreement-check marketing-opt-in">
-        <input type="checkbox" name="marketingOptIn" value="yes">
-        <span>Optional: send me educational music-rights articles and Split Sheet Studio product updates. Signing this split does not subscribe me automatically. See the <a href="/legal/privacy">Privacy Policy</a>.</span>
+      <label class="agreement-check marketing-opt-in" for="signer-marketingOptIn">
+        <input id="signer-marketingOptIn" type="checkbox" name="marketingOptIn" value="yes">
+        <span>Optional: send me educational music-rights articles and Split Sheet Studio product updates. See the <a href="/legal/privacy">Privacy Policy</a>.</span>
       </label>
 
-      <button type="submit" id="signButton">Confirm and sign split sheet</button>
-      <p class="small">Submitting records your consent, timestamp, and signing-session audit information. The record is locked after every contributor signs.</p>
+      <button type="submit" id="signButton">Confirm and sign</button>
+      <p class="small">Submitting records your consent, timestamp, and signing-session audit information.</p>
     </form>
   </div>
   <script nonce="<%= cspNonce %>" src="/vendor/signature_pad/signature_pad.umd.min.js"></script>

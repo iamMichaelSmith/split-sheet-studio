@@ -1425,3 +1425,110 @@ test("revision supersession keeps the previous pending sheet usable until replac
     await mail.stop();
   }
 });
+
+test("Chromium mobile: QR check-in with 3 phones then signing", async (t) => {
+  const playwright = requirePlaywright();
+  const mail = await startSmtpSink();
+  t.after(async () => mail.stop());
+
+  const app = await startApp({
+    ...mail.environment,
+    OWNER_EMAIL: "checkin-browser-owner@example.test",
+    OWNER_PASSWORD: "Checkin-Browser-Owner-123!",
+    OWNER_PLAN_KEY: "studio_pro",
+    REQUIRE_EMAIL_VERIFICATION: "false",
+    CSRF_PROTECTION_ENABLED: "true",
+    APP_BUILD_COMMIT: BUILD_COMMIT
+  });
+  t.after(async () => app.stop());
+
+  const browser = await launchBrowser(playwright, "chromium");
+  t.after(async () => browser.close());
+  const outDir = browserArtifactDir("checkin-flow");
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const ownerContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const ownerPage = await ownerContext.newPage();
+  await ownerPage.goto(`${app.baseUrl}/login`);
+  await ownerPage.fill("#email, input[name='email']", "checkin-browser-owner@example.test");
+  await ownerPage.fill("#password, input[name='password']", "Checkin-Browser-Owner-123!");
+  await ownerPage.click("button[type='submit']");
+  await ownerPage.waitForURL(/\/account|\/split-sheet/);
+
+  await ownerPage.goto(`${app.baseUrl}/split-sheet/check-in`);
+  await ownerPage.fill("#checkin-songTitle", "Room Check-In Song");
+  await ownerPage.fill("#checkin-date", "2026-12-30");
+  await ownerPage.click("button[type='submit']");
+  await ownerPage.waitForURL(/\/split-sheet\/check-in\//);
+  await ownerPage.screenshot({ path: path.join(outDir, "owner-board-empty.png"), fullPage: true });
+
+  const shortLink = await ownerPage.inputValue("#checkinShortLink");
+  assert.match(shortLink, /\/split-sheet\/check-in\//);
+  const people = [
+    { name: "Phone Ada", email: "phone-ada@example.test", role: "songwriter" },
+    { name: "Phone Bea", email: "phone-bea@example.test", role: "producer" },
+    { name: "Phone Cy", email: "phone-cy@example.test", role: "writer" }
+  ];
+  for (const [index, person] of people.entries()) {
+    const mobile = await browser.newContext({ viewport: { width: 375, height: 812 } });
+    const page = await mobile.newPage();
+    await page.goto(shortLink);
+    await page.fill("#checkin-legalName", person.name);
+    await page.fill("#checkin-email", person.email);
+    await page.fill("#checkin-role", person.role);
+    await page.fill("#checkin-pro", "ASCAP");
+    await page.fill("#checkin-ipi", "123456");
+    await page.screenshot({ path: path.join(outDir, `mobile-checkin-form-${index + 1}.png`), fullPage: true });
+    await page.click("button.checkin-submit");
+    await page.getByText(/checked in/i).waitFor();
+    await mobile.close();
+  }
+
+  await ownerPage.waitForTimeout(3500);
+  await ownerPage.reload();
+  await ownerPage.locator("#checkinRoster").getByText("Phone Ada").waitFor();
+  await ownerPage.screenshot({ path: path.join(outDir, "owner-board-three.png"), fullPage: true });
+
+  const shareInputs = await ownerPage.locator("input[id^='writer-']").all();
+  assert.equal(shareInputs.length, 3);
+  const ids = [];
+  for (const input of shareInputs) {
+    const id = (await input.getAttribute("id")).replace("writer-", "");
+    ids.push(id);
+  }
+  await ownerPage.fill(`#writer-${ids[0]}`, "34");
+  await ownerPage.fill(`#publisher-${ids[0]}`, "34");
+  await ownerPage.fill(`#writer-${ids[1]}`, "33");
+  await ownerPage.fill(`#publisher-${ids[1]}`, "33");
+  await ownerPage.fill(`#writer-${ids[2]}`, "33");
+  await ownerPage.fill(`#publisher-${ids[2]}`, "33");
+  await ownerPage.click("#checkinLockForm button[type='submit']");
+  await ownerPage.waitForURL(/notice=locked|check-in\//);
+  await ownerPage.getByText(/Locked|Signing|signing/i).first().waitFor();
+
+  const ownerToken = await apiLogin(app.baseUrl, "checkin-browser-owner@example.test", "Checkin-Browser-Owner-123!");
+  const sheetId = shortLink.split("/split-sheet/check-in/")[1].split("/")[0];
+  const qr = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheetId}/qr`, {
+    headers: { authorization: `Bearer ${ownerToken}` }
+  })).json();
+  assert.ok(qr.url);
+
+  for (const [index, person] of people.entries()) {
+    const mobile = await browser.newContext({ viewport: { width: 375, height: 812 } });
+    const page = await mobile.newPage();
+    await page.goto(`${qr.url}?slot=${index}`);
+    await page.screenshot({ path: path.join(outDir, `mobile-sign-${index + 1}.png`), fullPage: true });
+    await completeQrSlotSign(page, {
+      legalName: person.name,
+      role: person.role,
+      email: person.email
+    });
+    await mobile.close();
+  }
+
+  const detail = await (await fetch(`${app.baseUrl}/api/split-sheets/${sheetId}`, {
+    headers: { authorization: `Bearer ${ownerToken}` }
+  })).json();
+  assert.equal(detail.splitSheet.status, "completed");
+  await ownerContext.close();
+});

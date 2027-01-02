@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Registration summary | Split Sheet Studio</title>
+  <link rel="stylesheet" href="/style.css?v=3">
+  <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
+</head>
+<body>
+  <div class="wrap account-wrap registration-summary-wrap">
+    <div class="timeline-top">
+      <div>
+        <%- include('partials/app-logo') %>
+        <div class="stat-label">PRO / MLC prep</div>
+        <h1>Registration summary</h1>
+        <p class="small"><b><%= summary.songTitle || "Untitled song" %></b> · Sheet <%= doc.id %></p>
+      </div>
+      <div class="vault-actions">
+        <a class="button-link button-link-secondary" href="/account?tab=vault">Back to vault</a>
+        <a class="button-link button-link-secondary" href="/account/split-sheets/<%= doc.id %>/registration.csv">Download CSV</a>
+      </div>
+    </div>
+
+    <div class="card legal-note">
+      <p><%= summary.disclaimer %></p>
+      <p class="small"><%= summary.helpLine %></p>
+      <p class="small"><%= summary.masterNote %></p>
+    </div>
+
+    <% if (summary.missingHints && summary.missingHints.length) { %>
+      <div class="card form-error">
+        <b>Add before registering</b>
+        <ul class="registration-missing-list">
+          <% summary.missingHints.forEach(function(hint){ %>
+            <li><%= hint %></li>
+          <% }) %>
+        </ul>
+      </div>
+    <% } %>
+
+    <% if (summary.empty) { %>
+      <div class="card">
+        <p>No composition writers found on this sheet. Master-only sheets are excluded from PRO registration summaries.</p>
+      </div>
+    <% } %>
+
+    <% (summary.sections || []).forEach(function(section, sectionIndex){ %>
+      <section class="card registration-pro-section" data-pro="<%= section.pro %>">
+        <div class="timeline-top">
+          <div>
+            <div class="stat-label">Society packet</div>
+            <h2><%= section.pro %></h2>
+            <p class="small"><%= section.societyNote %></p>
+          </div>
+          <button type="button" class="secondary-button copy-registration-btn" data-copy-target="registration-copy-<%= sectionIndex %>">Copy section</button>
+        </div>
+        <div class="registration-meta small">
+          <div>Song: <b><%= summary.songTitle || "(untitled)" %></b></div>
+          <div>ISWC: <b><%= summary.iswc || "(not set)" %></b></div>
+          <div>ISRC: <b><%= summary.isrc || "(not set)" %></b></div>
+        </div>
+        <% section.writers.forEach(function(writer){ %>
+          <div class="registration-writer-row">
+            <div>
+              <b><%= writer.legalName || "(missing name)" %></b>
+              <div class="small"><%= writer.role || "Role missing" %> · <%= writer.pro %></div>
+            </div>
+            <div class="small">IPI <%= writer.ipi || "(missing)" %></div>
+            <div class="small">Writer <%= writer.writerShare %>% (<%= writer.scale %>)</div>
+            <div class="small">Publisher <%= writer.publisherName || "(missing)" %> · IPI <%= writer.publisherIpi || "(missing)" %> · <%= writer.publisherShare %>%</div>
+            <% if (writer.missing.length) { %>
+              <div class="registration-flag"><%= writer.missing.join(" ") %></div>
+            <% } %>
+          </div>
+        <% }) %>
+        <label class="small" for="registration-copy-<%= sectionIndex %>">Copy-ready plain text</label>
+        <textarea id="registration-copy-<%= sectionIndex %>" class="registration-copy-text" readonly rows="12"><%= section.plainText %></textarea>
+      </section>
+    <% }) %>
+  </div>
+  <script nonce="<%= cspNonce %>">
+    document.querySelectorAll(".copy-registration-btn").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const target = document.getElementById(button.getAttribute("data-copy-target"));
+        if (!target) return;
+        try {
+          await navigator.clipboard.writeText(target.value);
+          button.textContent = "Copied";
+          setTimeout(() => { button.textContent = "Copy section"; }, 1600);
+        } catch {
+          target.focus();
+          target.select();
+        }
+      });
+    });
+  </script>
+</body>
+</html>

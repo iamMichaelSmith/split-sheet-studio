@@ -486,7 +486,27 @@ test("completed revision archives the previous completed agreement", async () =>
     assert.equal(next.splitSheet.status, "completed");
     assert.equal(previous.splitSheet.status, "archived");
     assert.equal(previous.splitSheet.payload.archivedFromStatus, "completed");
+    assert.ok(previous.splitSheet.payload.supersededAt);
     assert.match(String(previous.splitSheet.payload.revisionAuthorityNote || ""), /superseded by a completed revision/i);
+
+    // Owner vault must keep the superseded completed packet visible with PDF actions.
+    const loginPage = await fetch(`${app.baseUrl}/login`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: app.baseUrl },
+      body: new URLSearchParams({
+        email: "rev-done@example.test",
+        password: "Revision-Done-Password-123!"
+      }).toString(),
+      redirect: "manual"
+    });
+    assert.equal(loginPage.status, 302);
+    const cookie = loginPage.headers.get("set-cookie").split(";")[0];
+    const vault = await fetch(`${app.baseUrl}/account?tab=vault`, { headers: { cookie } });
+    assert.equal(vault.status, 200);
+    const vaultHtml = await vault.text();
+    assert.match(vaultHtml, /Completed Revision Song/);
+    assert.match(vaultHtml, /Superseded by a newer revision/);
+    assert.match(vaultHtml, new RegExp(`/split-sheet/pdf/${source.id}`));
   } finally {
     await app.stop();
     await mail.stop();

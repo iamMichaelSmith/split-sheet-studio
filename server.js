@@ -108,6 +108,26 @@ const {
 const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
 const { createMonitoring } = require("./services/monitoring");
 const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template-pdf");
+const {
+  buildMlcReadyRows,
+  buildRegistrationSummary,
+  filterCompletedOwnedSheets,
+  mlcBulkExportEnabled: mlcBulkExportEnabledForPlan,
+  registrationCsvMatrix
+} = require("./services/registration-export-service");
+const {
+  CHECKIN_STATUS,
+  addCheckInParticipant,
+  checkInOpen,
+  closeCheckInSession,
+  assertValidCheckInToken,
+  ensureCheckInPayload,
+  getCheckInState,
+  isCheckInDoc,
+  lockCheckInSession,
+  publicCheckInRoster,
+  removeCheckInParticipant
+} = require("./services/checkin-session-service");
 const monitoring = createMonitoring({ environment: process.env });
 
 const app = express();
@@ -1121,7 +1141,15 @@ async function listUserSplitSheets(user) {
     participantUserId: user.id,
     type: "split-sheet"
   });
-  return submissions.filter((doc) => String(doc.status || "").toLowerCase() !== "archived" || (!canAccessSplitSheet(doc, user) && canReadSharedSplitSheet(doc, user)));
+  return submissions.filter((doc) => {
+    const status = String(doc.status || "").toLowerCase();
+    if (status !== "archived") return true;
+    // Keep revision-superseded completed packets visible to owners (PDF still available).
+    if (doc?.payload?.supersededAt && canAccessSplitSheet(doc, user)) return true;
+    // Shared readers historically kept archived sheets; preserve that behavior.
+    if (!canAccessSplitSheet(doc, user) && canReadSharedSplitSheet(doc, user)) return true;
+    return false;
+  });
 }
 
 async function claimSplitSheetsForUser(user) {
@@ -2337,6 +2365,25 @@ function approvedCollaboratorsEnabled(user = {}) {
 
 function studioBrandingEnabled(user = {}) {
   return planForUser(user).key === "studio_pro";
+}
+
+function mlcBulkExportEnabled(user = {}) {
+  return mlcBulkExportEnabledForPlan(planForUser(user).key);
+}
+
+function canViewRegistrationSummary(doc, user) {
+  if (!doc || doc.type !== "split-sheet") return false;
+  if (String(doc.status || "").toLowerCase() !== "completed" && !(String(doc.status || "").toLowerCase() === "archived" && doc.payload?.supersededAt)) {
+    return false;
+  }
+  if (String(doc.payload?.rightsScope || "") === "master") return false;
+  return canAccessSplitSheet(doc, user) || canReadSharedSplitSheet(doc, user);
+}
+
+function csvResponse(res, filename, matrix) {
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  return res.send(matrix.map((row) => row.map(csvCell).join(",")).join("\n"));
 }
 
 async function approvedCollaboratorViewModel(user) {
@@ -3877,6 +3924,19 @@ const splitSheetPublicLimiter = createRateLimiter({
   limit: 60
 });
 
+const checkInViewLimiter = createRateLimiter({
+  prefix: "checkin-view",
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  keyGenerator: (req) => `checkin:${String(req.params.id || "")}:${String(req.params.token || "")}:${clientIpKey(req)}`
+});
+const checkInSubmitLimiter = createRateLimiter({
+  prefix: "checkin-submit",
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => `checkin:${String(req.params.id || "")}:${String(req.params.token || "")}:${clientIpKey(req)}`
+});
+
 // Fresh-link recovery sends email; keep a tight per-email budget plus a
 // moderate per-IP budget so one mailbox cannot be flooded.
 const pdfRefreshIpLimiter = createRateLimiter({
@@ -5049,11 +5109,64 @@ app.get("/account", requireWebAuth, async (req, res) => {
     branding,
     pricingUrl: "/pricing",
     splitSheetUrl: "/split-sheet",
+    checkInUrl: "/split-sheet/check-in",
     blogUrl: "/blog",
     latestPosts: latestBlogPosts(),
-    supportEmail
+    supportEmail,
+    mlcBulkExportEnabled: mlcBulkExportEnabled(req.webUser),
+    humanizeSplitStatus,
+    canViewRegistrationSummary: (doc) => canViewRegistrationSummary(doc, req.webUser)
   });
 });
+
+app.get("/account/split-sheets/:id/registration", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") {
+    return res.status(404).render("auth-message", {
+      title: "Split sheet not found",
+      message: "We could not find that split sheet.",
+      details: "",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canViewRegistrationSummary(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "Registration summary is only available for completed composition sheets you own or signed.",
+      details: "Master-only sheets are excluded from PRO registration summaries.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  const summary = buildRegistrationSummary(doc);
+  return res.render("registration-summary", { doc, summary, supportEmail });
+});
+
+app.get("/account/split-sheets/:id/registration.csv", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).send("Not found");
+  if (!canViewRegistrationSummary(doc, req.webUser)) return res.status(403).send("Forbidden");
+  return csvResponse(res, `registration-${doc.id}.csv`, registrationCsvMatrix(doc));
+});
+
+app.get("/account/exports/mlc-ready.csv", requireWebAuth, async (req, res) => {
+  if (!mlcBulkExportEnabled(req.webUser)) {
+    return res.redirect("/account?tab=plans&export=mlc");
+  }
+  const owned = (await listUserSplitSheets(req.webUser)).filter((doc) => canAccessSplitSheet(doc, req.webUser));
+  const filtered = filterCompletedOwnedSheets(owned, {
+    from: String(req.query.from || "").trim() || null,
+    to: String(req.query.to || "").trim() || null
+  });
+  const matrix = buildMlcReadyRows(filtered);
+  return csvResponse(res, "mlc-ready-export.csv", matrix);
+});
+
 app.get("/account/branding/logo", requireWebAuth, async (req, res) => {
   if (!studioBrandingEnabled(req.webUser)) return res.status(404).send("Not found");
   const logo = await brandingService.getLogoMeta(req.webUser);
@@ -5671,6 +5784,25 @@ app.get("/api/split-sheets/:id/status", requireApiAuth, authenticatedApiLimiter,
     splitSheet: splitSheetSummary(doc)
   });
 });
+app.get("/api/split-sheets/:id/check-in", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return apiError(res, 404, "Split sheet not found.");
+  if (!canAccessSplitSheet(doc, req.apiUser)) return apiError(res, 403, "You do not have access to this split sheet.");
+  if (!isCheckInDoc(doc) && String(doc.status || "") !== "pending-signatures") {
+    return apiError(res, 404, "Check-in session not found.");
+  }
+  const state = getCheckInState(doc);
+  return res.json({
+    ok: true,
+    status: doc.status,
+    open: checkInOpen(doc),
+    closed: Boolean(state.closedAt),
+    locked: Boolean(state.lockedAt) || String(doc.status || "") === "pending-signatures",
+    expiresAt: state.expiresAt,
+    roster: publicCheckInRoster(doc),
+    songTitle: doc.payload?.songTitle || ""
+  });
+});
 app.get("/api/split-sheets/:id/qr", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
   const doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") {
@@ -5717,6 +5849,261 @@ async function splitSheetRenderModel(req, overrides = {}) {
     ...overrides
   };
 }
+
+async function renderCheckInOwner(req, res, doc, { error = null, notice = null } = {}) {
+  const state = getCheckInState(doc);
+  const locked = Boolean(state.lockedAt) || String(doc.status || "").toLowerCase() === "pending-signatures";
+  const closed = Boolean(state.closedAt);
+  const checkInUrl = `${baseUrl}/split-sheet/check-in/${encodeURIComponent(doc.id)}/${encodeURIComponent(state.token || "")}`;
+  const qrDataUrl = (!locked && state.token) ? await buildQrDataUrl(checkInUrl, { width: 320 }) : "";
+  let signUrl = "";
+  let signQrDataUrl = "";
+  if (locked) {
+    const qr = await qrPayloadForDoc(doc).catch(() => null);
+    signUrl = qr?.url || "";
+    signQrDataUrl = qr?.qrDataUrl || "";
+  }
+  return res.render("checkin-owner", {
+    doc,
+    roster: publicCheckInRoster(doc),
+    checkInUrl,
+    qrDataUrl,
+    signUrl,
+    signQrDataUrl,
+    expiresAt: state.expiresAt,
+    locked,
+    closed,
+    error,
+    notice,
+    supportEmail
+  });
+}
+
+app.get("/split-sheet/check-in", requireWebAuth, async (req, res) => {
+  const usage = await usageSummaryForUser(req.webUser);
+  if (!usage.canCreate) return res.redirect("/account?tab=plans");
+  return res.render("checkin-start", {
+    error: null,
+    values: { songTitle: "", date: "", notes: "", rightsScope: "composition" },
+    supportEmail
+  });
+});
+
+app.post("/split-sheet/check-in", splitSheetSubmitLimiter, requireWebAuth, async (req, res) => {
+  const usage = await usageSummaryForUser(req.webUser);
+  if (!usage.canCreate) return res.redirect("/account?tab=plans");
+  const songTitle = String(req.body?.songTitle || "").trim();
+  const values = {
+    songTitle,
+    date: String(req.body?.date || "").trim(),
+    notes: String(req.body?.notes || "").trim(),
+    rightsScope: normalizeRightsScope(req.body?.rightsScope || "composition")
+  };
+  if (!songTitle) {
+    return res.status(400).render("checkin-start", { error: "Song title is required.", values, supportEmail });
+  }
+  let payload = ensureCheckInPayload({
+    songTitle,
+    date: values.date,
+    notes: values.notes,
+    rightsScope: values.rightsScope,
+    contributors: [],
+    checkInParticipants: []
+  });
+  const saved = await submissionStore.createSubmission({
+    id: nanoid(10),
+    type: "split-sheet",
+    status: CHECKIN_STATUS,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    ownerUserId: req.webUser.id,
+    ownerEmail: req.webUser.email,
+    payload,
+    ip: requestIp(req),
+    userAgent: String(req.headers["user-agent"] || "")
+  });
+  appendAuditEvent(saved, { type: "checkin-session-started" });
+  await saveSubmissionRow(saved);
+  return res.redirect(`/split-sheet/check-in/${encodeURIComponent(saved.id)}`);
+});
+
+app.get("/split-sheet/check-in/:id/status", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).json({ ok: false, error: "not_found" });
+  if (!canAccessSplitSheet(doc, req.webUser)) return res.status(403).json({ ok: false, error: "forbidden" });
+  const state = getCheckInState(doc);
+  return res.json({
+    ok: true,
+    status: doc.status,
+    open: checkInOpen(doc),
+    closed: Boolean(state.closedAt),
+    locked: Boolean(state.lockedAt) || String(doc.status || "") === "pending-signatures",
+    expiresAt: state.expiresAt,
+    roster: publicCheckInRoster(doc),
+    songTitle: doc.payload?.songTitle || ""
+  });
+});
+
+app.get("/split-sheet/check-in/:id", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet" || !isCheckInDoc(doc) && String(doc.status || "") !== "pending-signatures") {
+    return res.status(404).render("auth-message", {
+      title: "Check-in not found",
+      message: "That check-in session was not found.",
+      details: "",
+      actionHref: "/split-sheet/check-in",
+      actionLabel: "Start check-in",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canAccessSplitSheet(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "Only the session owner can open the check-in board.",
+      details: "",
+      actionHref: "/account",
+      actionLabel: "Account",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  return renderCheckInOwner(req, res, doc, { notice: String(req.query.notice || "") || null });
+});
+
+app.post("/split-sheet/check-in/:id/remove/:participantId", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  try {
+    const next = removeCheckInParticipant(doc, req.params.participantId);
+    next.updatedAt = nowIso();
+    await saveSubmissionRow(next);
+    return res.redirect(`/split-sheet/check-in/${encodeURIComponent(doc.id)}?notice=removed`);
+  } catch (error) {
+    return renderCheckInOwner(req, res, doc, { error: error.message || "Could not remove check-in." });
+  }
+});
+
+app.post("/split-sheet/check-in/:id/close", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  const next = closeCheckInSession(doc);
+  appendAuditEvent(next, { type: "checkin-session-closed" });
+  next.updatedAt = nowIso();
+  await saveSubmissionRow(next);
+  return res.redirect(`/split-sheet/check-in/${encodeURIComponent(doc.id)}?notice=closed`);
+});
+
+app.post("/split-sheet/check-in/:id/lock", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  const sharesByParticipantId = {};
+  for (const person of getCheckInState(doc).participants) {
+    sharesByParticipantId[person.id] = {
+      writerShare: Number(req.body?.[`writerShare_${person.id}`] || 0),
+      publisherShare: Number(req.body?.[`publisherShare_${person.id}`] || 0),
+      masterShare: Number(req.body?.[`masterShare_${person.id}`] || 0)
+    };
+  }
+  try {
+    const locked = lockCheckInSession(doc, {
+      sharesByParticipantId,
+      rightsScope: normalizeRightsScope(req.body?.rightsScope || doc.payload?.rightsScope),
+      ensureSessionSignToken: (payload) => ensureSessionQrOnPayload(payload)
+    });
+    stampAgreementBinding(locked.payload);
+    appendAuditEvent(locked, { type: "checkin-session-locked" });
+    locked.updatedAt = nowIso();
+    await saveSubmissionRow(locked);
+    return res.redirect(`/split-sheet/check-in/${encodeURIComponent(locked.id)}?notice=locked`);
+  } catch (error) {
+    return renderCheckInOwner(req, res, doc, { error: error.message || "Could not lock check-in." });
+  }
+});
+
+app.get("/split-sheet/check-in/:id/:token", checkInViewLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !isCheckInDoc(doc)) {
+    return res.status(404).render("auth-message", {
+      title: "Check-in unavailable",
+      message: "This check-in link is invalid or the session ended.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  try {
+    assertValidCheckInToken(doc, req.params.token);
+  } catch (error) {
+    return res.status(error.statusCode || 403).render("auth-message", {
+      title: "Check-in unavailable",
+      message: error.message || "This check-in link is closed.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  return res.render("checkin-join", {
+    doc,
+    token: req.params.token,
+    error: null,
+    success: null,
+    values: {},
+    supportEmail
+  });
+});
+
+app.post("/split-sheet/check-in/:id/:token", checkInSubmitLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !isCheckInDoc(doc)) {
+    return res.status(404).render("auth-message", {
+      title: "Check-in unavailable",
+      message: "This check-in link is invalid or the session ended.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  const values = {
+    legalName: String(req.body?.legalName || ""),
+    stageName: String(req.body?.stageName || ""),
+    email: String(req.body?.email || ""),
+    role: String(req.body?.role || ""),
+    pro: String(req.body?.pro || ""),
+    ipi: String(req.body?.ipi || ""),
+    publisherName: String(req.body?.publisherName || ""),
+    publisherIpi: String(req.body?.publisherIpi || "")
+  };
+  try {
+    const next = addCheckInParticipant(doc, { ...values, token: req.params.token });
+    appendAuditEvent(next, { type: "checkin-participant-added", email: values.email });
+    next.updatedAt = nowIso();
+    await saveSubmissionRow(next);
+    return res.render("checkin-join", {
+      doc: next,
+      token: req.params.token,
+      error: null,
+      success: "You are checked in. Hand the room back to the session owner.",
+      values,
+      supportEmail
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).render("checkin-join", {
+      doc,
+      token: req.params.token,
+      error: error.message || "Could not check in.",
+      success: null,
+      values,
+      supportEmail
+    });
+  }
+});
 
 app.get("/split-sheet", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
   const overrides = {};

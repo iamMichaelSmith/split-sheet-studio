@@ -10,30 +10,26 @@
   <%- include('partials/site-icons') %>
 </head>
 <body>
-  <div class="wrap signer-wrap">
+  <div class="wrap signer-wrap signer-compact">
     <div class="signer-hero">
       <%- include('partials/app-logo') %>
       <span class="landing-kicker">Studio QR sign</span>
-      <h1>Confirm and sign</h1>
-      <p>Finish your details for <b><%= doc.payload.songTitle %></b>, then sign with your thumb or finger.</p>
+      <h1>Sign <%= doc.payload.songTitle %></h1>
+      <p class="signer-share-summary">
+        Your shares:
+        <% if (doc.payload.rightsScope !== 'master') { %>
+          writer <b><%= signer.writerShare %>%</b>, publisher <b><%= signer.publisherShare %>%</b>
+        <% } %>
+        <% if (doc.payload.rightsScope === 'master' || doc.payload.rightsScope === 'composition-and-master') { %>
+          <%= doc.payload.rightsScope === 'master' ? '' : ',' %> master <b><%= signer.masterShare %>%</b>
+        <% } %>
+      </p>
     </div>
 
-    <div class="card">
-      <div class="signer-summary-grid">
-        <div><span class="small">Song</span><strong><%= doc.payload.songTitle %></strong></div>
-        <div><span class="small">Signing as</span><strong><%= signer.legalName || signer.stageName || ('Contributor #' + (slotIndex + 1)) %></strong></div>
-        <div><span class="small">Role</span><strong><%= signer.role || 'Pending' %></strong></div>
-        <div><span class="small">Submission</span><strong><%= doc.id %></strong></div>
-      </div>
-      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
-        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
-      <% } else if (doc.payload && doc.payload.revisionOfId) { %>
-        <p class="banner">This is a revised agreement. Sign this version; earlier pending invites for the previous draft no longer apply.</p>
-      <% } %>
-    </div>
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
 
-    <div class="card">
-      <h2>Proposed ownership</h2>
+    <details class="card signer-agreement-details">
+      <summary>Review full split and agreement</summary>
       <div class="signer-split-list">
         <% (doc.payload.contributors || []).forEach(function(row, index){ %>
           <div class="signer-split-row <%= index === slotIndex ? 'current-signer' : '' %>">
@@ -45,56 +41,58 @@
             <% if (doc.payload.rightsScope === 'master' || doc.payload.rightsScope === 'composition-and-master') { %>
               <div><span class="small">Master</span><strong><%= row.masterShare %>%</strong></div>
             <% } %>
-            <div><span class="pill <%= row.signedAt ? 'status-signed' : 'status-invited' %>"><%= row.signedAt ? 'Signed' : 'Awaiting signature' %></span></div>
           </div>
         <% }) %>
       </div>
-    </div>
-
-    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+      <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+        <p class="banner"><%= doc.payload.revisionAuthorityNote %></p>
+      <% } %>
+    </details>
 
     <form method="post" action="/split-sheet/qr/<%= doc.id %>/<%= token %>" class="card signer-form" id="signerForm">
       <input type="hidden" name="slotIndex" value="<%= slotIndex %>">
       <input type="hidden" name="joinMode" value="<%= joinMode ? '1' : '0' %>">
       <input type="hidden" name="agreementTermsChecksum" value="<%= agreementTermsChecksum || '' %>">
-      <h2>Your details</h2>
-      <p class="small">Confirm the email for this slot (shown masked on the list). Phone and address are optional. Choose a PRO, IPI, and publisher status even if you are not registered yet.</p>
-      <div class="row">
-        <div><label>Legal name</label><input name="legalName" value="<%= signer.legalName || '' %>" required autocomplete="name"></div>
-        <div><label>Stage name</label><input name="stageName" value="<%= signer.stageName || '' %>" autocomplete="nickname"></div>
-      </div>
-      <div class="row">
-        <div><label>Role</label><input name="role" value="<%= signer.role || '' %>" required placeholder="artist / producer / writer"></div>
-        <div>
-          <label>Email on this slot</label>
-          <input type="email" name="email" value="" required autocomplete="email" placeholder="<%= (typeof slots !== 'undefined' && slots[slotIndex] && slots[slotIndex].emailHint) ? ('Matches ' + slots[slotIndex].emailHint) : 'Type the full email for this slot' %>">
-        </div>
-      </div>
-      <div class="row">
-        <div><label>Phone <span class="field-optional">(optional)</span></label><input name="phone" value="<%= signer.phone || '' %>" autocomplete="tel"></div>
-        <div><label>Address <span class="field-optional">(optional)</span></label><input name="address" value="<%= signer.address || '' %>" autocomplete="street-address"></div>
-      </div>
+
+      <label class="label-required" for="qr-legalName">Legal name</label>
+      <input id="qr-legalName" name="legalName" value="<%= signer.legalName || '' %>" required autocomplete="name">
+
+      <label for="qr-stageName">Stage name <span class="field-optional">(optional)</span></label>
+      <input id="qr-stageName" name="stageName" value="<%= signer.stageName || '' %>" autocomplete="nickname">
+
+      <label class="label-required" for="qr-role">Role</label>
+      <input id="qr-role" name="role" value="<%= signer.role || '' %>" required placeholder="artist / producer / writer">
+
+      <label class="label-required" for="qr-email">Email on this slot</label>
+      <input id="qr-email" type="email" name="email" value="" required autocomplete="email" placeholder="<%= (typeof slots !== 'undefined' && slots[slotIndex] && slots[slotIndex].emailHint) ? ('Matches ' + slots[slotIndex].emailHint) : 'Type the full email for this slot' %>">
+
+      <label for="qr-phone">Phone <span class="field-optional">(optional)</span></label>
+      <input id="qr-phone" name="phone" value="<%= signer.phone || '' %>" autocomplete="tel">
+
+      <label for="qr-address">Address <span class="field-optional">(optional)</span></label>
+      <input id="qr-address" name="address" value="<%= signer.address || '' %>" autocomplete="street-address">
+
       <%- include('partials/contributor-choice-fields', { fieldValues: signer, fieldsRequired: true, showPublisher: doc.payload.rightsScope !== 'master', fieldIdPrefix: 'qr-signer' }) %>
 
-      <label class="agreement-check">
-        <input type="checkbox" name="agreeToSplits" value="yes" required>
-        <span>I reviewed the complete split above and agree that the percentages shown are accurate.</span>
+      <label class="agreement-check" for="qr-agreeToSplits">
+        <input id="qr-agreeToSplits" type="checkbox" name="agreeToSplits" value="yes" required>
+        <span>I reviewed the complete split and agree the percentages are accurate.</span>
       </label>
 
-      <label>Type your full legal name</label>
-      <input name="typedSignatureName" value="<%= signer.typedSignatureName || signer.legalName || '' %>" required autocomplete="name">
+      <label class="label-required" for="qr-typedSignatureName">Type your full legal name</label>
+      <input id="qr-typedSignatureName" name="typedSignatureName" value="<%= signer.typedSignatureName || signer.legalName || '' %>" required autocomplete="name">
 
       <h3>Draw your signature</h3>
-      <div class="sig-wrap signer-canvas"><canvas id="sig" class="sig"></canvas><span class="sig-hint" id="sig-hint">Draw signature here</span></div>
+      <div class="sig-wrap signer-canvas"><canvas id="sig" class="sig" aria-label="Signature pad"></canvas><span class="sig-hint" id="sig-hint">Draw signature here</span></div>
       <input type="hidden" id="signatureData" name="signatureData" value="<%= signer.signatureData || '' %>">
       <div class="inline-actions"><button type="button" id="clearSig" class="secondary-button">Clear signature</button></div>
 
-      <label class="agreement-check marketing-opt-in">
-        <input type="checkbox" name="marketingOptIn" value="yes">
-        <span>Optional: send me educational music-rights articles and Split Sheet Studio product updates.</span>
+      <label class="agreement-check marketing-opt-in" for="qr-marketingOptIn">
+        <input id="qr-marketingOptIn" type="checkbox" name="marketingOptIn" value="yes">
+        <span>Optional: send me educational music-rights articles and product updates.</span>
       </label>
 
-      <button type="submit" id="signButton">Confirm and sign split sheet</button>
+      <button type="submit" id="signButton">Confirm and sign</button>
       <p class="small"><a href="/split-sheet/qr/<%= doc.id %>/<%= token %>">Back to slot picker</a></p>
     </form>
   </div>
