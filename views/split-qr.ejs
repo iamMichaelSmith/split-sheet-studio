@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -22,7 +22,7 @@
       <div class="signer-summary-grid">
         <div><span class="small">Song</span><strong><%= doc.payload.songTitle %></strong></div>
         <div><span class="small">Rights</span><strong><%= doc.payload.rightsScope === 'master' ? 'Master recording' : (doc.payload.rightsScope === 'composition-and-master' ? 'Composition + master' : 'Composition') %></strong></div>
-        <div><span class="small">Status</span><strong><%= doc.status %></strong></div>
+        <div><span class="small">Status</span><strong><%= typeof humanizeSplitStatus === 'function' ? humanizeSplitStatus(doc.status) : doc.status %></strong></div>
         <div><span class="small">Submission</span><strong><%= doc.id %></strong></div>
       </div>
       <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>

@@ -321,6 +321,72 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
   });
 
+  await suite.test('pdf refresh-link recovery rate limiting returns 429 per email', async () => {
+    assert.ok(completed?.id, 'completed sheet required for refresh-link limiter test');
+    let limited;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const response = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}/refresh-link`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          origin: app.baseUrl
+        },
+        body: new URLSearchParams({ email: 'recovery-flood@example.test' }).toString()
+      });
+      if (response.status === 429) {
+        limited = response;
+        break;
+      }
+      assert.equal(response.status, 200);
+      await response.arrayBuffer();
+    }
+    assert.ok(limited, 'pdf refresh-link must eventually return 429 for one email');
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('pending success View PDF opens inline and QR status is humanized', async () => {
+    assert.ok(completed?.id);
+    const sheet = await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken });
+    assert.ok(['completed', 'archived'].includes(sheet.splitSheet.status));
+
+    const ejs = require('ejs');
+    const path = require('node:path');
+    const pendingHtml = await ejs.renderFile(path.join(__dirname, '../views/success.ejs'), {
+      title: 'Submitted',
+      id: 'pending-demo',
+      type: 'split-sheet',
+      status: 'pending-signatures',
+      songTitle: 'Pending Demo',
+      version: 1,
+      emailResult: { ok: true },
+      pdfUrl: '/split-sheet/pdf/pending-demo?token=demo',
+      cspNonce: 'test'
+    });
+    assert.match(pendingHtml, /View PDF/);
+    assert.match(pendingHtml, /view=1/);
+    assert.match(pendingHtml, /lang="en"/);
+
+    const completedPdf = sheet.splitSheet.pdfUrl;
+    assert.ok(completedPdf);
+    const arrayView = await fetch(`${completedPdf}${completedPdf.includes('?') ? '&' : '?'}view=1&view=1`);
+    assert.equal(arrayView.status, 200);
+    assert.match(String(arrayView.headers.get('content-disposition') || ''), /inline/i);
+    await arrayView.arrayBuffer();
+
+    const pendingCreate = await json('/api/split-sheets', {
+      method: 'POST',
+      token: owner.accessToken,
+      status: 201,
+      body: splitPayload('Human Status Song')
+    });
+    const qrInfo = await json(`/api/split-sheets/${pendingCreate.splitSheet.id}/qr`, { token: owner.accessToken });
+    const qrPage = await fetch(qrInfo.url);
+    const qrHtml = await qrPage.text();
+    assert.equal(qrPage.status, 200);
+    assert.match(qrHtml, /Pending signatures/);
+    assert.doesNotMatch(qrHtml, />pending-signatures</);
+  });
+
   await suite.test('password reset revokes browser, access and refresh sessions', async () => {
     const response = await json('/api/auth/request-password-reset', { method: 'POST', body: { email: ownerEmail } });
     const unknown = await json('/api/auth/request-password-reset', { method: 'POST', body: { email: 'not-registered@example.test' } });
@@ -377,6 +443,39 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     }
     assert.ok(limited);
     assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('auth token endpoints rate limiting returns 429', async () => {
+    let limited;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const response = await fetch(app.baseUrl + '/api/auth/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ refreshToken: 'not-a-real-refresh-token' })
+      });
+      if (response.status === 429) {
+        limited = response;
+        break;
+      }
+      assert.ok([400, 401].includes(response.status), `unexpected refresh status ${response.status}`);
+    }
+    assert.ok(limited, 'auth refresh must eventually return 429');
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('forgot-password page is labeled and powered-by is disabled', async () => {
+    const page = await fetch(`${app.baseUrl}/forgot-password`);
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.match(html, /lang="en"/);
+    assert.match(html, /for="forgot-email"/);
+    assert.match(html, /id="forgot-email"/);
+    assert.equal(page.headers.get('x-powered-by'), null);
+
+    const loginPage = await fetch(`${app.baseUrl}/login`);
+    const loginHtml = await loginPage.text();
+    assert.match(loginHtml, /lang="en"/);
+    assert.equal(loginPage.headers.get('x-powered-by'), null);
   });
 
   if (database) {

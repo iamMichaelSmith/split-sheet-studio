@@ -225,6 +225,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
   assert.equal(qrPage.status, 200);
   const qrHtml = await qrPage.text();
   assert.match(qrHtml, /Pick your spot and sign|Scan to sign/i);
+  assert.match(qrHtml, /Pending signatures/);
+  assert.doesNotMatch(qrHtml, />pending-signatures</);
 
   const slotPage = await fetch(`${qrJson.url}?slot=0`);
   assert.equal(slotPage.status, 200);
@@ -270,7 +272,30 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
   });
   const svgBody = await svgSave.text();
   assert.equal(svgSave.status, 200, svgBody);
-  assert.equal(JSON.parse(svgBody).branding.hasLogo, true);
+  const svgJson = JSON.parse(svgBody);
+  assert.equal(svgJson.branding.hasLogo, true);
+
+  const fakePngAsGif = await fetch(`${app.baseUrl}/api/account/branding/logo`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      dataUrl: `data:image/png;base64,${Buffer.from("GIF89a-not-png").toString("base64")}`,
+      filename: "logo.png"
+    })
+  });
+  assert.equal(fakePngAsGif.status, 400);
+
+  const logoGet = await fetch(`${app.baseUrl}${svgJson.branding.logoUrl.replace(app.baseUrl, "")}`, {
+    headers: { cookie: ownerCookie }
+  });
+  assert.equal(logoGet.status, 200);
+  assert.equal(logoGet.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(logoGet.headers.get("content-security-policy"), "sandbox");
+  assert.match(String(logoGet.headers.get("content-type") || ""), /image\/svg\+xml/i);
+  await logoGet.arrayBuffer();
 
   // Creator/Free cannot upload logos.
   const freeApp = await startApp({

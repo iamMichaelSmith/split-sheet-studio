@@ -317,6 +317,16 @@ async function main() {
 
     const forgotPasswordPage = await fetch(`http://127.0.0.1:${port}/forgot-password`);
     if (!forgotPasswordPage.ok) throw new Error('forgot password page failed');
+    const forgotPasswordHtml = await forgotPasswordPage.text();
+    if (!forgotPasswordHtml.includes('lang="en"')) throw new Error('forgot password page missing lang=en');
+    if (!forgotPasswordHtml.includes('for="forgot-email"') || !forgotPasswordHtml.includes('id="forgot-email"')) {
+      throw new Error('forgot password email input must have an explicit label');
+    }
+    if (forgotPasswordPage.headers.get('x-powered-by')) throw new Error('x-powered-by must stay disabled');
+
+    const loginPage = await fetch(`http://127.0.0.1:${port}/login`);
+    if (!loginPage.ok || !(await loginPage.text()).includes('lang="en"')) throw new Error('login page missing lang=en');
+    if (loginPage.headers.get('x-powered-by')) throw new Error('login response must not expose x-powered-by');
 
     const unauthorizedValidate = await fetch(`http://127.0.0.1:${port}/api/split-sheets/validate`, {
       method: 'POST',

@@ -111,6 +111,7 @@ const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template
 const monitoring = createMonitoring({ environment: process.env });
 
 const app = express();
+app.disable("x-powered-by");
 const PORT = process.env.PORT || 5050;
 const HOST = process.env.HOST || "0.0.0.0";
 const baseUrl = process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`;
@@ -598,9 +599,29 @@ function pdfDownloadPath(doc, { purpose = "final" } = {}) {
 function pdfViewPath(doc, { purpose = "final" } = {}) {
   return `${pdfDownloadPath(doc, { purpose })}&view=1`;
 }
+function queryScalar(value) {
+  if (Array.isArray(value)) return value.length ? value[value.length - 1] : "";
+  return value;
+}
 function wantsInlinePdf(req) {
-  return String(req.query.view || req.query.disposition || "").toLowerCase() === "1"
-    || String(req.query.view || req.query.disposition || "").toLowerCase() === "inline";
+  const raw = queryScalar(req.query.view ?? req.query.disposition);
+  const normalized = String(raw || "").trim().toLowerCase();
+  return normalized === "1" || normalized === "inline";
+}
+function humanizeSplitStatus(status) {
+  const key = String(status || "").trim().toLowerCase();
+  const labels = {
+    draft: "Draft",
+    "pending-signatures": "Pending signatures",
+    completed: "Completed",
+    archived: "Archived"
+  };
+  if (labels[key]) return labels[key];
+  return String(status || "")
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ") || "Unknown";
 }
 function pdfContentDisposition(id, kind = "final", inline = false) {
   return `${inline ? "inline" : "attachment"}; filename="${pdfDownloadFilename(id, kind)}"`;
@@ -3793,6 +3814,12 @@ const forgotPasswordLimiter = createRateLimiter({
   limit: 5
 });
 
+const authTokenLimiter = createRateLimiter({
+  prefix: "auth-token",
+  windowMs: 15 * 60 * 1000,
+  limit: 12
+});
+
 const resendVerificationLimiter = createRateLimiter({
   prefix: "auth-resend-verification",
   windowMs: 60 * 60 * 1000,
@@ -3850,6 +3877,22 @@ const splitSheetPublicLimiter = createRateLimiter({
   limit: 60
 });
 
+// Fresh-link recovery sends email; keep a tight per-email budget plus a
+// moderate per-IP budget so one mailbox cannot be flooded.
+const pdfRefreshIpLimiter = createRateLimiter({
+  prefix: "pdf-refresh-ip",
+  windowMs: 60 * 60 * 1000,
+  limit: 15,
+  keyGenerator: (req) => `ip:${clientIpKey(req)}`
+});
+const pdfRefreshEmailLimiter = createRateLimiter({
+  prefix: "pdf-refresh-email",
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req) => `email:${String(req.body?.email || "").trim().toLowerCase() || "missing"}`
+});
+const pdfRefreshLimiter = [pdfRefreshIpLimiter, pdfRefreshEmailLimiter];
+
 const splitSheetSubmitLimiter = createRateLimiter({
   prefix: "split-sheet-submit",
   windowMs: 60 * 60 * 1000,
@@ -3875,6 +3918,7 @@ app.use(attachWebUser);
 app.use((req, res, next) => {
   res.locals.pdfDownloadPath = pdfDownloadPath;
   res.locals.pdfViewPath = pdfViewPath;
+  res.locals.humanizeSplitStatus = humanizeSplitStatus;
   res.locals.signupNext = defaultPostAuthPath(req.body?.next || req.query.next || req.session.signupNext, "/split-sheet");
   if(req.path === '/signup' && req.query.next) req.session.signupNext=res.locals.signupNext;
   next();
@@ -4607,7 +4651,7 @@ app.post("/api/auth/resend-verification", resendVerificationLimiter, async (req,
     return apiError(res, 500, "Unexpected server error while resending verification.");
   }
 });
-app.post("/api/auth/verify-email", async (req, res) => {
+app.post("/api/auth/verify-email", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.verifyEmailToken(req.body.token);
     await emailJourneyService.activate(result.user.id);
@@ -4648,7 +4692,7 @@ app.post("/api/auth/request-password-reset", forgotPasswordLimiter, async (req, 
     return apiError(res, 500, "Unexpected server error while requesting password reset.");
   }
 });
-app.post("/api/auth/reset-password", async (req, res) => {
+app.post("/api/auth/reset-password", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.resetPasswordWithToken({
       token: req.body.token,
@@ -4663,7 +4707,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
     return apiError(res, 500, "Unexpected server error while resetting password.");
   }
 });
-app.post("/api/auth/refresh", async (req, res) => {
+app.post("/api/auth/refresh", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.refreshSession({
       refreshToken: req.body.refreshToken,
@@ -5014,8 +5058,13 @@ app.get("/account/branding/logo", requireWebAuth, async (req, res) => {
   if (!studioBrandingEnabled(req.webUser)) return res.status(404).send("Not found");
   const logo = await brandingService.getLogoMeta(req.webUser);
   if (!logo) return res.status(404).send("Not found");
-  res.setHeader("Content-Type", logo.mimeType || "application/octet-stream");
+  const mimeType = String(logo.mimeType || "application/octet-stream").toLowerCase();
+  res.setHeader("Content-Type", mimeType);
   res.setHeader("Cache-Control", "private, max-age=300");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (mimeType === "image/svg+xml") {
+    res.setHeader("Content-Security-Policy", "sandbox");
+  }
   return res.sendFile(logo.path);
 });
 app.post("/account/branding/logo", requireWebAuth, async (req, res) => {
@@ -5417,7 +5466,7 @@ app.get("/reset-password", publicPageLimiter, (req, res) => res.render("auth-res
   baseUrl,
   supportEmail
 }));
-app.post("/reset-password", async (req, res) => {
+app.post("/reset-password", authTokenLimiter, async (req, res) => {
   try {
     await authService.resetPasswordWithToken({
       token: req.body.token,
@@ -6573,7 +6622,7 @@ app.get("/verify/split-sheet/:id", splitSheetPublicLimiter, async (req, res) => 
   return res.render("verify-split-sheet", { record, error: null });
 });
 
-app.post("/split-sheet/pdf/:id/refresh-link", splitSheetPublicLimiter, async (req, res) => {
+app.post("/split-sheet/pdf/:id/refresh-link", pdfRefreshLimiter, async (req, res) => {
   const doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") return res.status(404).send("Not found");
   const email = String(req.body.email || "").trim().toLowerCase();

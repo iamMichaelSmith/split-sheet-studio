@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -50,7 +50,7 @@
             <a class="button-link button-link-secondary" href="<%= pdfHref %>">Download final PDF</a>
             <a class="button-link button-link-secondary" href="<%= pdfHref %><%= pdfHref.includes('?') ? '&' : '?' %>view=1">View final PDF</a>
           <% } else { %>
-            <a class="button-link button-link-secondary" href="<%= pdfHref %>">View PDF</a>
+            <a class="button-link button-link-secondary" href="<%= pdfHref %><%= pdfHref.includes('?') ? '&' : '?' %>view=1">View PDF</a>
           <% } %>
           <a class="button-link button-link-secondary" href="/split-sheet">Create another</a>
         </div>
