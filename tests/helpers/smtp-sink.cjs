@@ -7,6 +7,7 @@ async function startSmtpSink() {
   const server = net.createServer((socket) => {
     sockets.add(socket);
     socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
     socket.setEncoding('utf8');
     socket.write('220 localhost test mail sink\r\n');
     let buffer = '';
@@ -62,9 +63,11 @@ async function startSmtpSink() {
 
 function emailToken(message, route) {
   const decoded = message.raw.replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
-  const match = decoded.match(new RegExp(`${route}\\?token=([^"&\\s<>]+)`));
-  if (!match) throw new Error(`Expected ${route} token in locally captured email`);
-  return decodeURIComponent(match[1]);
+  const queryMatch = decoded.match(new RegExp(`${route}\\?token=([^"&\\s<>]+)`));
+  if (queryMatch) return decodeURIComponent(queryMatch[1]);
+  const pathMatch = decoded.match(new RegExp(`${route}/([^"?&\\s<>]+)`));
+  if (!pathMatch) throw new Error(`Expected ${route} token in locally captured email`);
+  return decodeURIComponent(pathMatch[1]);
 }
 
 module.exports = { startSmtpSink, emailToken };

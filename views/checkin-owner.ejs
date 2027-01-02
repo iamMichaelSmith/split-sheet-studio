@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Check-in board | Split Sheet Studio</title>
+  <link rel="stylesheet" href="/style.css?v=3">
+  <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
+</head>
+<body>
+  <div class="wrap split-workflow-wrap checkin-owner-wrap">
+    <div class="timeline-top">
+      <div>
+        <%- include('partials/app-logo') %>
+        <div class="stat-label">Live check-in</div>
+        <h1><%= doc.payload.songTitle %></h1>
+        <p class="small">Status: <b id="checkinStatusLabel"><%= locked ? "Locked — signing" : (closed ? "Closed" : "Open for check-in") %></b></p>
+      </div>
+      <a class="button-link button-link-secondary" href="/account?tab=vault">Vault</a>
+    </div>
+
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+    <% if (notice) { %><div class="card legal-note"><b><%= notice %></b></div><% } %>
+
+    <% if (!locked) { %>
+      <div class="card checkin-qr-card">
+        <div class="stat-label">Collaborators scan this</div>
+        <% if (qrDataUrl) { %><img class="checkin-qr-image" src="<%= qrDataUrl %>" alt="Check-in QR code"><% } %>
+        <p class="small">Short link</p>
+        <input id="checkinShortLink" readonly value="<%= checkInUrl %>" aria-label="Check-in short link">
+        <p class="small">Expires <%= expiresAt || "soon" %>. You can close the session anytime before locking.</p>
+        <form method="post" action="/split-sheet/check-in/<%= doc.id %>/close" class="inline-actions">
+          <button type="submit" class="secondary-button" <%= closed ? "disabled" : "" %>>Close check-in</button>
+        </form>
+      </div>
+    <% } else if (signQrDataUrl) { %>
+      <div class="card checkin-qr-card">
+        <div class="stat-label">Signing QR</div>
+        <img class="checkin-qr-image" src="<%= signQrDataUrl %>" alt="Signing QR code">
+        <p class="small">Everyone signs on their phone: <a href="<%= signUrl %>"><%= signUrl %></a></p>
+      </div>
+    <% } %>
+
+    <div class="card">
+      <div class="timeline-top">
+        <div>
+          <div class="stat-label">In the room</div>
+          <h2>Checked in</h2>
+        </div>
+        <span class="small" id="checkinCount"><%= roster.length %> people</span>
+      </div>
+      <div id="checkinRoster" class="checkin-roster">
+        <% if (!roster.length) { %>
+          <p class="small" id="checkinEmpty">Waiting for the first scan…</p>
+        <% } %>
+        <% roster.forEach(function(person){ %>
+          <div class="checkin-roster-row" data-participant-id="<%= person.id %>">
+            <div>
+              <b><%= person.legalName %></b>
+              <div class="small"><%= person.role %><%= person.pro ? (" · " + person.pro) : "" %> · <%= person.emailHint %></div>
+            </div>
+            <% if (!locked && !closed) { %>
+              <form method="post" action="/split-sheet/check-in/<%= doc.id %>/remove/<%= person.id %>">
+                <button type="submit" class="secondary-button">Remove</button>
+              </form>
+            <% } %>
+          </div>
+        <% }) %>
+      </div>
+    </div>
+
+    <% if (!locked && !closed) { %>
+      <form method="post" action="/split-sheet/check-in/<%= doc.id %>/lock" class="card" id="checkinLockForm">
+        <h2>Confirm shares and lock</h2>
+        <p class="small">Writer and publisher shares must each total 100% (and master if included). Locking freezes check-in and opens signing.</p>
+        <label for="lock-rightsScope">Rights covered</label>
+        <select id="lock-rightsScope" name="rightsScope">
+          <option value="composition" <%= doc.payload.rightsScope === 'composition' ? 'selected' : '' %>>Songwriting and publishing</option>
+          <option value="composition-and-master" <%= doc.payload.rightsScope === 'composition-and-master' ? 'selected' : '' %>>Songwriting/publishing and master</option>
+          <option value="master" <%= doc.payload.rightsScope === 'master' ? 'selected' : '' %>>Master recording ownership</option>
+        </select>
+        <% roster.forEach(function(person){ %>
+          <fieldset class="checkin-share-fieldset">
+            <legend><%= person.legalName %></legend>
+            <div class="row">
+              <div>
+                <label for="writer-<%= person.id %>">Writer %</label>
+                <input id="writer-<%= person.id %>" name="writerShare_<%= person.id %>" type="number" min="0" max="100" step="0.01" value="0" inputmode="decimal">
+              </div>
+              <div>
+                <label for="publisher-<%= person.id %>">Publisher %</label>
+                <input id="publisher-<%= person.id %>" name="publisherShare_<%= person.id %>" type="number" min="0" max="100" step="0.01" value="0" inputmode="decimal">
+              </div>
+              <div>
+                <label for="master-<%= person.id %>">Master %</label>
+                <input id="master-<%= person.id %>" name="masterShare_<%= person.id %>" type="number" min="0" max="100" step="0.01" value="0" inputmode="decimal">
+              </div>
+            </div>
+          </fieldset>
+        <% }) %>
+        <button type="submit" <%= roster.length ? "" : "disabled" %>>Lock sheet and open signing</button>
+      </form>
+    <% } %>
+  </div>
+  <% if (!locked && !closed) { %>
+  <script nonce="<%= cspNonce %>">
+    const rosterEl = document.getElementById("checkinRoster");
+    const countEl = document.getElementById("checkinCount");
+    const statusEl = document.getElementById("checkinStatusLabel");
+    async function refreshRoster() {
+      try {
+        const response = await fetch("/split-sheet/check-in/<%= doc.id %>/status", { credentials: "same-origin" });
+        if (!response.ok) return;
+        const data = await response.json();
+        if (data.locked || data.closed) {
+          window.location.reload();
+          return;
+        }
+        countEl.textContent = `${data.roster.length} people`;
+        while (rosterEl.firstChild) rosterEl.removeChild(rosterEl.firstChild);
+        if (!data.roster.length) {
+          const empty = document.createElement("p");
+          empty.className = "small";
+          empty.id = "checkinEmpty";
+          empty.textContent = "Waiting for the first scan…";
+          rosterEl.appendChild(empty);
+          return;
+        }
+        data.roster.forEach((person) => {
+          const row = document.createElement("div");
+          row.className = "checkin-roster-row";
+          row.dataset.participantId = String(person.id || "");
+
+          const info = document.createElement("div");
+          const nameEl = document.createElement("b");
+          nameEl.textContent = String(person.legalName || "");
+          const meta = document.createElement("div");
+          meta.className = "small";
+          const metaParts = [String(person.role || "")];
+          if (person.pro) metaParts.push(String(person.pro));
+          if (person.emailHint) metaParts.push(String(person.emailHint));
+          meta.textContent = metaParts.filter(Boolean).join(" · ");
+          info.appendChild(nameEl);
+          info.appendChild(meta);
+
+          const form = document.createElement("form");
+          form.method = "post";
+          form.action = "/split-sheet/check-in/<%= doc.id %>/remove/" + encodeURIComponent(String(person.id || ""));
+          const button = document.createElement("button");
+          button.type = "submit";
+          button.className = "secondary-button";
+          button.textContent = "Remove";
+          form.appendChild(button);
+
+          row.appendChild(info);
+          row.appendChild(form);
+          rosterEl.appendChild(row);
+        });
+        // Rebuild share fields if new people arrived.
+        const form = document.getElementById("checkinLockForm");
+        if (form) {
+          const existing = new Set([...form.querySelectorAll(".checkin-share-fieldset legend")].map((n) => n.textContent));
+          if (data.roster.some((person) => !existing.has(person.legalName)) || existing.size !== data.roster.length) {
+            window.location.reload();
+          }
+        }
+        statusEl.textContent = "Open for check-in";
+      } catch {}
+    }
+    setInterval(refreshRoster, 3000);
+  </script>
+  <% } %>
+</body>
+</html>

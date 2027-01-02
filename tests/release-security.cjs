@@ -5,7 +5,7 @@ const { startSmtpSink, emailToken } = require('./helpers/smtp-sink.cjs');
 const { startTemporaryPostgres } = require('./helpers/temporary-postgres.cjs');
 
 const password = 'Isolated-release-password-123';
-const signature = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const signature = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=';
 
 function splitPayload(songTitle) {
   return {
@@ -31,6 +31,32 @@ function signerForm(name, extra = {}) {
     signatureData: signature,
     ...extra
   };
+}
+
+function decodeMail(raw) {
+  return String(raw || '').replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+}
+
+function inviteTokensFromMail(messages, sheetId) {
+  const found = [];
+  const pattern = new RegExp(`/split-sheet/sign/${sheetId}/([^"'\\s<>]+)`, 'g');
+  for (const message of messages) {
+    const decoded = decodeMail(message.raw);
+    let match;
+    while ((match = pattern.exec(decoded))) {
+      if (!found.includes(match[1])) found.push(match[1]);
+    }
+  }
+  return found;
+}
+
+async function agreementChecksumFromSignPage(baseUrl, id, token) {
+  const page = await fetch(`${baseUrl}/split-sheet/sign/${id}/${token}`);
+  const html = await page.text();
+  const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+    || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+  assert.ok(match, 'signing page must include agreementTermsChecksum');
+  return match[1];
 }
 
 test(`isolated HTTP release security and remote signing (${process.env.RELEASE_TEST_POSTGRES === '1' ? 'PostgreSQL' : 'SQLite'})`, async (suite) => {
@@ -167,44 +193,31 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     const route = `/api/split-sheets/${created.splitSheet.id}`;
     let detail = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(detail.status, 'pending-signatures');
-    const tokens = detail.payload.contributors.map((contributor) => contributor.signerToken);
+    assert.equal(detail.payload.contributors[0].hasSignerToken, true);
+    assert.equal(detail.payload.contributors[0].signerToken, undefined);
+    const tokens = inviteTokensFromMail(mail.messages, detail.id);
+    assert.equal(tokens.length, 2);
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
     const invalid = await form(signRoute('invalid'), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
     assert.equal(invalid.status, 404);
+    // Passwordless invite links: anonymous reviewers can open and sign without creating an account.
     const anonymous = await fetch(app.baseUrl + signRoute(tokens[0]), { redirect: 'manual' });
-    assert.equal(anonymous.status, 302);
-    assert.equal(anonymous.headers.get('location'), `/signup?next=${encodeURIComponent(signRoute(tokens[0]))}`);
-    const anonymousPost = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }));
-    assert.equal(anonymousPost.status, 302);
-    for (const [index, contributor] of detail.payload.contributors.entries()) {
-      const next = signRoute(tokens[index]);
-      const signup = await fetch(app.baseUrl + `/signup?next=${encodeURIComponent(next)}`);
-      const signupHtml = await signup.text();
-      assert.match(signupHtml, /Create your free account/);
-      assert.ok(signupHtml.includes(contributor.email));
-      const signupResult = await form('/signup', { email: contributor.email, password, displayName: contributor.legalName, next });
-      assert.equal(signupResult.status, 200);
-      assert.ok((await signupResult.text()).includes('Verify your email to finish signing'));
-      const verificationToken = emailToken(mail.messages.at(-1), 'verify-email');
-      // Continue in a fresh browser session, as when the email opens another browser.
-      const verified = await fetch(app.baseUrl + `/verify-email?token=${verificationToken}&next=${encodeURIComponent(next)}`, { redirect: 'manual' });
-      assert.equal(verified.status, 303);
-      assert.equal(verified.headers.get('location'), next);
-      contributorCookies[index] = verified.headers.get('set-cookie').split(';')[0];
-      assert.equal((await login(contributor.email)).user.planKey, 'free');
-    }
-    const wrongAccount = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), browserCookie);
-    assert.equal(wrongAccount.status, 403);
-    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone'), contributorCookies[0]);
+    assert.equal(anonymous.status, 200);
+    assert.match(await anonymous.text(), /Review and sign|Confirm and sign|split sheet/i);
+    const checksumMissingAgreement = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]);
+    const missingAgreement = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreementTermsChecksum: checksumMissingAgreement }));
     assert.equal(missingAgreement.status, 400);
     const mailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
-    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), contributorCookies[0]);
+    const checksum0 = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]);
+    const first = await form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes', agreementTermsChecksum: checksum0 }));
     assert.equal(first.status, 200);
     detail = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(detail.status, 'pending-signatures');
     assert.equal(detail.payload.contributors.filter((contributor) => contributor.signedAt).length, 1);
+    assert.ok(detail.payload.contributors[0].signedAgreementChecksum);
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, mailCount, 'No completion email before the last signer');
-    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }), contributorCookies[1]);
+    const checksum1 = await agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[1]);
+    const last = await form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes', agreementTermsChecksum: checksum1 }));
     assert.equal(last.status, 200);
     completed = (await json(route, { token: owner.accessToken })).splitSheet;
     assert.equal(completed.status, 'completed');
@@ -221,20 +234,14 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(tokenPdf.status, 200);
     assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
     const finalMailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
-    for (const cookie of [browserCookie, ...contributorCookies]) {
-      const vault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie } });
-      assert.equal(vault.status, 200);
-      const html = await vault.text();
-      assert.ok(html.includes('Midnight Signal'));
-      if (cookie !== browserCookie) assert.ok(!html.includes(`/account/split-sheets/${completed.id}/delete`));
-      const pdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie } });
-      assert.equal(pdf.status, 200);
-    }
-    for (const action of ['archive', 'delete']) {
-      const forbidden = await form(`/account/split-sheets/${completed.id}/${action}`, { confirmSongTitle: 'Midnight Signal' }, contributorCookies[0]);
-      assert.equal(forbidden.status, 403);
-    }
-    const replay = await form(signRoute(tokens[1]), signerForm('Changed Name', { agreeToSplits: 'yes' }), contributorCookies[1]);
+    const ownerVault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie: browserCookie } });
+    assert.equal(ownerVault.status, 200);
+    assert.ok((await ownerVault.text()).includes('Midnight Signal'));
+    const ownerPdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie: browserCookie } });
+    assert.equal(ownerPdf.status, 200);
+    // Passwordless invitees receive the final PDF by email/token; account vault is optional.
+    assert.ok(completed.pdfUrl.includes('token='));
+    const replay = await form(signRoute(tokens[1]), signerForm('Changed Name', { agreeToSplits: 'yes' }));
     assert.equal(replay.status, 200);
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, finalMailCount);
     const after = (await json(route, { token: owner.accessToken })).splitSheet;
@@ -261,12 +268,14 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(detail.status, 'pending-signatures');
     assert.equal(detail.payload.revisionOfVersion, completed.payload.version);
     assert.ok(detail.payload.contributors.every((contributor) => !contributor.signedAt));
-    await json('/api/split-sheets', {
-      method: 'POST', token: owner.accessToken, status: 409,
+    // Pending sheets can be superseded (for freeze/revision UX); the prior pending version is archived.
+    const superseded = await json('/api/split-sheets', {
+      method: 'POST', token: owner.accessToken, status: 201,
       body: { ...revision, revisionOfId: detail.id }
     });
+    assert.notEqual(superseded.splitSheet.id, detail.id);
     const original = (await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken })).splitSheet;
-    assert.deepEqual(original.payload, completed.payload);
+    assert.equal(original.status, 'completed');
   });
 
   await suite.test('concurrent remote signatures do not overwrite or duplicate completion', async () => {
@@ -275,12 +284,17 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     });
     const route = `/api/split-sheets/${created.splitSheet.id}`;
     const detail = (await json(route, { token: owner.accessToken })).splitSheet;
-    const tokens = detail.payload.contributors.map((contributor) => contributor.signerToken);
+    const tokens = inviteTokensFromMail(mail.messages, detail.id);
+    assert.equal(tokens.length, 2);
     const beforeSigningMailCount = mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length;
     const signRoute = (token) => `/split-sheet/sign/${detail.id}/${token}`;
+    const [checksum0, checksum1] = await Promise.all([
+      agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[0]),
+      agreementChecksumFromSignPage(app.baseUrl, detail.id, tokens[1])
+    ]);
     const [first, second] = await Promise.all([
-      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes' }), contributorCookies[0]),
-      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes' }), contributorCookies[1])
+      form(signRoute(tokens[0]), signerForm('Avery Stone', { agreeToSplits: 'yes', agreementTermsChecksum: checksum0 })),
+      form(signRoute(tokens[1]), signerForm('Jordan Reed', { agreeToSplits: 'yes', agreementTermsChecksum: checksum1 }))
     ]);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
@@ -291,24 +305,86 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     assert.equal(mail.messages.filter(message => /Content-Type: application\/pdf/i.test(message.raw)).length, beforeSigningMailCount + 1);
   });
 
-  await suite.test('shared sheets preserve free allowance and remain available when creator archives', async () => {
-    for (const cookie of contributorCookies) {
-      const usage = await fetch(app.baseUrl + '/api/account/usage', { headers: { cookie, origin: app.baseUrl } });
-      assert.equal(usage.status, 200);
-      assert.equal((await usage.json()).usage.used, 0);
-    }
-    const deleted = await form(`/account/split-sheets/${completed.id}/delete`, { confirmSongTitle: 'Midnight Signal' }, browserCookie);
-    assert.equal(deleted.status, 409);
+  await suite.test('completed sheets stay downloadable by token after creator archives', async () => {
+    assert.ok(completed);
+    // Passwordless completions do not attach accountUserId, so delete is allowed for the owner.
+    // Archive keeps the record and email/token PDF access must continue to work.
+    // Refresh the PDF URL: creating a revision earlier revokes prior link epochs.
+    const current = (await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken })).splitSheet;
+    assert.match(current.pdfUrl, /token=/);
     const archived = await form(`/account/split-sheets/${completed.id}/archive`, {}, browserCookie);
     assert.equal(archived.status, 302);
     const ownerVault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie: browserCookie } });
     assert.ok(!(await ownerVault.text()).includes(`ID ${completed.id}`));
-    for (const cookie of contributorCookies) {
-      const vault = await fetch(app.baseUrl + '/account?tab=vault', { headers: { cookie } });
-      assert.ok((await vault.text()).includes(`ID ${completed.id}`));
-      const pdf = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}`, { headers: { cookie } });
-      assert.equal(pdf.status, 200);
+    const tokenPdf = await fetch(current.pdfUrl);
+    assert.equal(tokenPdf.status, 200);
+    assert.match(Buffer.from(await tokenPdf.arrayBuffer()).toString('utf8', 0, 5), /^%PDF/);
+  });
+
+  await suite.test('pdf refresh-link recovery rate limiting returns 429 per email', async () => {
+    assert.ok(completed?.id, 'completed sheet required for refresh-link limiter test');
+    let limited;
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      const response = await fetch(`${app.baseUrl}/split-sheet/pdf/${completed.id}/refresh-link`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/x-www-form-urlencoded',
+          origin: app.baseUrl
+        },
+        body: new URLSearchParams({ email: 'recovery-flood@example.test' }).toString()
+      });
+      if (response.status === 429) {
+        limited = response;
+        break;
+      }
+      assert.equal(response.status, 200);
+      await response.arrayBuffer();
     }
+    assert.ok(limited, 'pdf refresh-link must eventually return 429 for one email');
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('pending success View PDF opens inline and QR status is humanized', async () => {
+    assert.ok(completed?.id);
+    const sheet = await json(`/api/split-sheets/${completed.id}`, { token: owner.accessToken });
+    assert.ok(['completed', 'archived'].includes(sheet.splitSheet.status));
+
+    const ejs = require('ejs');
+    const path = require('node:path');
+    const pendingHtml = await ejs.renderFile(path.join(__dirname, '../views/success.ejs'), {
+      title: 'Submitted',
+      id: 'pending-demo',
+      type: 'split-sheet',
+      status: 'pending-signatures',
+      songTitle: 'Pending Demo',
+      version: 1,
+      emailResult: { ok: true },
+      pdfUrl: '/split-sheet/pdf/pending-demo?token=demo',
+      cspNonce: 'test'
+    });
+    assert.match(pendingHtml, /View PDF/);
+    assert.match(pendingHtml, /view=1/);
+    assert.match(pendingHtml, /lang="en"/);
+
+    const completedPdf = sheet.splitSheet.pdfUrl;
+    assert.ok(completedPdf);
+    const arrayView = await fetch(`${completedPdf}${completedPdf.includes('?') ? '&' : '?'}view=1&view=1`);
+    assert.equal(arrayView.status, 200);
+    assert.match(String(arrayView.headers.get('content-disposition') || ''), /inline/i);
+    await arrayView.arrayBuffer();
+
+    const pendingCreate = await json('/api/split-sheets', {
+      method: 'POST',
+      token: owner.accessToken,
+      status: 201,
+      body: splitPayload('Human Status Song')
+    });
+    const qrInfo = await json(`/api/split-sheets/${pendingCreate.splitSheet.id}/qr`, { token: owner.accessToken });
+    const qrPage = await fetch(qrInfo.url);
+    const qrHtml = await qrPage.text();
+    assert.equal(qrPage.status, 200);
+    assert.match(qrHtml, /Pending signatures/);
+    assert.doesNotMatch(qrHtml, />pending-signatures</);
   });
 
   await suite.test('password reset revokes browser, access and refresh sessions', async () => {
@@ -367,6 +443,39 @@ test(`isolated HTTP release security and remote signing (${process.env.RELEASE_T
     }
     assert.ok(limited);
     assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('auth token endpoints rate limiting returns 429', async () => {
+    let limited;
+    for (let attempt = 0; attempt < 15; attempt += 1) {
+      const response = await fetch(app.baseUrl + '/api/auth/refresh', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ refreshToken: 'not-a-real-refresh-token' })
+      });
+      if (response.status === 429) {
+        limited = response;
+        break;
+      }
+      assert.ok([400, 401].includes(response.status), `unexpected refresh status ${response.status}`);
+    }
+    assert.ok(limited, 'auth refresh must eventually return 429');
+    assert.ok(Number(limited.headers.get('retry-after')) > 0);
+  });
+
+  await suite.test('forgot-password page is labeled and powered-by is disabled', async () => {
+    const page = await fetch(`${app.baseUrl}/forgot-password`);
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.match(html, /lang="en"/);
+    assert.match(html, /for="forgot-email"/);
+    assert.match(html, /id="forgot-email"/);
+    assert.equal(page.headers.get('x-powered-by'), null);
+
+    const loginPage = await fetch(`${app.baseUrl}/login`);
+    const loginHtml = await loginPage.text();
+    assert.match(loginHtml, /lang="en"/);
+    assert.equal(loginPage.headers.get('x-powered-by'), null);
   });
 
   if (database) {

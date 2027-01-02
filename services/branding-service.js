@@ -16,6 +16,21 @@ const EXT_BY_MIME = {
 };
 
 const MAX_LOGO_BYTES = 512 * 1024;
+const BANNED_SVG_TAGS = [
+  "script",
+  "foreignObject",
+  "animate",
+  "animateTransform",
+  "animateMotion",
+  "set",
+  "use",
+  "iframe",
+  "object",
+  "embed",
+  "link",
+  "meta",
+  "base"
+];
 
 function detectMimeFromBuffer(buffer) {
   if (!buffer || buffer.length < 4) return "";
@@ -27,11 +42,19 @@ function detectMimeFromBuffer(buffer) {
 }
 
 function sanitizeSvg(content) {
-  return String(content || "")
-    .replace(/<script[\s\S]*?>[\s\S]*?<\/script>/gi, "")
-    .replace(/<foreignObject[\s\S]*?>[\s\S]*?<\/foreignObject>/gi, "")
-    .replace(/\son[a-z]+\s*=\s*(['"]).*?\1/gi, "")
-    .replace(/javascript:/gi, "");
+  let svg = String(content || "");
+  for (const tag of BANNED_SVG_TAGS) {
+    const openClose = new RegExp(`<${tag}\\b[\\s\\S]*?<\\/${tag}\\s*>`, "gi");
+    const selfClosing = new RegExp(`<${tag}\\b[^>]*\\/?>`, "gi");
+    svg = svg.replace(openClose, "").replace(selfClosing, "");
+  }
+  // Strip quoted and unquoted event-handler attributes.
+  svg = svg.replace(/\s+on[a-zA-Z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/g, "");
+  // Strip javascript: and data: URIs from common URL-bearing attributes.
+  svg = svg.replace(/\s(?:href|xlink:href|src|action)\s*=\s*(["'])\s*(?:javascript|data)\s*:[^"']*\1/gi, "");
+  svg = svg.replace(/\s(?:href|xlink:href|src|action)\s*=\s*(?:javascript|data)\s*:[^\s>]+/gi, "");
+  svg = svg.replace(/url\(\s*(['"]?)\s*(?:javascript|data)\s*:/gi, "url($1");
+  return svg;
 }
 
 function createBrandingService({ dataDir, authService }) {
@@ -69,13 +92,19 @@ function createBrandingService({ dataDir, authService }) {
       throw error;
     }
 
-    const detected = detectMimeFromBuffer(buffer) || String(mimeType || "").toLowerCase();
+    const detected = detectMimeFromBuffer(buffer);
+    if (!detected) {
+      const error = new Error("Logo file type could not be verified from its contents.");
+      error.statusCode = 400;
+      throw error;
+    }
     const normalizedMime = detected === "image/jpg" ? "image/jpeg" : detected;
     if (!ALLOWED_MIME.has(normalizedMime)) {
       const error = new Error("Logo must be a PNG, JPG, or SVG file.");
       error.statusCode = 400;
       throw error;
     }
+    void mimeType;
 
     let payload = buffer;
     if (normalizedMime === "image/svg+xml") {
@@ -124,12 +153,15 @@ function createBrandingService({ dataDir, authService }) {
     getLogoMeta,
     saveStudioLogo,
     clearStudioLogo,
-    detectMimeFromBuffer
+    detectMimeFromBuffer,
+    sanitizeSvg
   };
 }
 
 module.exports = {
   createBrandingService,
+  detectMimeFromBuffer,
+  sanitizeSvg,
   MAX_LOGO_BYTES,
   ALLOWED_MIME
 };

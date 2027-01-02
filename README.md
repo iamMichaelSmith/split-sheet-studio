@@ -283,7 +283,16 @@ npm run test:postgres
 
 PostgreSQL tools are required, but Docker and an existing database are not. The runner creates its own loopback-only cluster with a random port and password, then stops it. Temporary test files remain under the operating system's temp directory for troubleshooting. The legacy `tests/smoke-postgres.cjs` entry point now delegates to this isolated runner rather than using the shared development database.
 
-CI is configured for Node.js 22 and both database suites. Local September 2 verification used Node.js 24.20.0 and PostgreSQL 16.14; a GitHub-hosted CI run has not yet been observed for these changes. Backend HTTP tests do not replace native plugin/DAW compatibility testing, production email delivery testing, or an independent security assessment.
+On Debian/Ubuntu without PostgreSQL already installed, install the packaged server for that release. Debian 13 ships `postgresql-17`; `postgresql-16` is not in the default Debian 13 apt archive.
+
+```bash
+sudo apt-get update && sudo apt-get install -y postgresql-17
+npm run test:postgres
+```
+
+PostgreSQL 16 is still supported. On Debian 13, install it from the PGDG repository, then point `RELEASE_TEST_PG_BIN` at `/usr/lib/postgresql/16/bin`. If `RELEASE_TEST_PG_BIN` is unset, the helper uses the newest `/usr/lib/postgresql/*/bin` that contains `initdb`. See `docs/local-postgres-tests.md` and `scripts/run-postgres-tests.sh`.
+
+CI is configured for Node.js 22, PostgreSQL 16, and both database suites. Local verification for this branch used Node.js 24 and PostgreSQL 16. Backend HTTP tests do not replace native plugin/DAW compatibility testing, production email delivery testing, or an independent security assessment.
 
 ## Local Development
 

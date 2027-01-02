@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Start QR check-in | Split Sheet Studio</title>
+  <link rel="stylesheet" href="/style.css?v=3">
+  <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
+</head>
+<body>
+  <div class="wrap split-workflow-wrap">
+    <div class="timeline-top">
+      <div>
+        <%- include('partials/app-logo') %>
+        <div class="stat-label">In-studio check-in</div>
+        <h1>Start a QR check-in</h1>
+        <p class="small">Enter the song title. Collaborators scan the QR and fill their own details on their phones. You set shares, lock the sheet, then everyone signs.</p>
+      </div>
+      <a class="button-link button-link-secondary" href="/account">Back to account</a>
+    </div>
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+    <form method="post" action="/split-sheet/check-in" class="card">
+      <label class="label-required" for="checkin-songTitle">Song title</label>
+      <input id="checkin-songTitle" name="songTitle" required value="<%= values.songTitle || '' %>" autocomplete="off">
+      <div class="row">
+        <div>
+          <label for="checkin-date">Session date <span class="field-optional">(optional)</span></label>
+          <input id="checkin-date" type="date" name="date" value="<%= values.date || '' %>">
+        </div>
+        <div>
+          <label for="checkin-rightsScope">Rights covered</label>
+          <select id="checkin-rightsScope" name="rightsScope">
+            <option value="composition" <%= values.rightsScope === 'composition' ? 'selected' : '' %>>Songwriting and publishing</option>
+            <option value="composition-and-master" <%= values.rightsScope === 'composition-and-master' ? 'selected' : '' %>>Songwriting/publishing and master</option>
+            <option value="master" <%= values.rightsScope === 'master' ? 'selected' : '' %>>Master recording ownership</option>
+          </select>
+        </div>
+      </div>
+      <label for="checkin-notes">Notes <span class="field-optional">(optional)</span></label>
+      <textarea id="checkin-notes" name="notes" rows="3"><%= values.notes || '' %></textarea>
+      <button type="submit">Show check-in QR</button>
+    </form>
+  </div>
+</body>
+</html>

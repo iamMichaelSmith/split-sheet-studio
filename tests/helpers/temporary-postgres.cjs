@@ -7,8 +7,25 @@ const path = require('node:path');
 const { Client } = require('pg');
 const { availablePort, testEnvironment } = require('./isolated-app.cjs');
 
+function detectPostgresBinDirectory() {
+  if (process.env.RELEASE_TEST_PG_BIN) return process.env.RELEASE_TEST_PG_BIN;
+  if (process.platform === 'win32') return 'C:\\Program Files\\PostgreSQL\\16\\bin';
+  const root = '/usr/lib/postgresql';
+  if (fs.existsSync(root)) {
+    const versions = fs.readdirSync(root)
+      .filter((name) => /^\d+$/.test(name))
+      .map((name) => Number(name))
+      .sort((a, b) => b - a);
+    for (const version of versions) {
+      const candidate = path.join(root, String(version), 'bin');
+      if (fs.existsSync(path.join(candidate, 'initdb'))) return candidate;
+    }
+  }
+  return '/usr/lib/postgresql/16/bin';
+}
+
 async function startTemporaryPostgres() {
-  const binDirectory = process.env.RELEASE_TEST_PG_BIN || (process.platform === 'win32' ? 'C:\\Program Files\\PostgreSQL\\16\\bin' : '/usr/lib/postgresql/16/bin');
+  const binDirectory = detectPostgresBinDirectory();
   const executable = (name) => path.join(binDirectory, name + (process.platform === 'win32' ? '.exe' : ''));
   if (!fs.existsSync(executable('initdb'))) throw new Error('Set RELEASE_TEST_PG_BIN to the PostgreSQL tools directory. No existing database will be used.');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'sss-postgres-test-'));
@@ -65,4 +82,4 @@ async function startTemporaryPostgres() {
   };
 }
 
-module.exports = { startTemporaryPostgres };
+module.exports = { startTemporaryPostgres, detectPostgresBinDirectory };

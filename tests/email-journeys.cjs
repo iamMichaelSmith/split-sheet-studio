@@ -143,7 +143,13 @@ test('HTTP signup enrolls direct and invited accounts; n8n token gates delivery 
   const id = (await created.json()).splitSheet.id;
   const detail = await fetch(app.baseUrl + `/api/split-sheets/${id}`, { headers: { cookie, origin: app.baseUrl } });
   const signer = (await detail.json()).splitSheet.payload.contributors[0];
-  const next = `/split-sheet/sign/${id}/${signer.signerToken}`;
+  assert.equal(signer.signerToken, undefined);
+  assert.equal(signer.hasSignerToken, true);
+  const inviteLink = mail.messages.map((message) => String(message.raw || '').replace(/=\r\n/g, '').replace(/=([\dA-F]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16))))
+    .map((raw) => raw.match(new RegExp(`/split-sheet/sign/${id}/([^"'\\s<>]+)`)))
+    .find(Boolean);
+  assert.ok(inviteLink, 'invite email must include a signing link');
+  const next = `/split-sheet/sign/${id}/${inviteLink[1]}`;
   const signup = await fetch(app.baseUrl + '/signup', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', origin: app.baseUrl }, body: new URLSearchParams({ email: signer.email, password, displayName: 'Invitee', marketingOptIn: 'yes', next }) });
   assert.equal(signup.status, 200);
   assert.equal((await (await run('invited')).json()).sent, 0);

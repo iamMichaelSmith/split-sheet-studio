@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -45,7 +45,13 @@
       <% if (type === 'split-sheet') { %>
         <div class="home-actions">
           <a class="button-link" href="/account?tab=vault">Open vault</a>
-          <a class="button-link button-link-secondary" href="<%= typeof pdfUrl !== 'undefined' ? pdfUrl : `/split-sheet/pdf/${id}` %>">Download PDF summary</a>
+          <% const pdfHref = typeof pdfUrl !== 'undefined' ? pdfUrl : `/split-sheet/pdf/${id}`; %>
+          <% if (typeof status !== 'undefined' && status === 'completed') { %>
+            <a class="button-link button-link-secondary" href="<%= pdfHref %>">Download final PDF</a>
+            <a class="button-link button-link-secondary" href="<%= pdfHref %><%= pdfHref.includes('?') ? '&' : '?' %>view=1">View final PDF</a>
+          <% } else { %>
+            <a class="button-link button-link-secondary" href="<%= pdfHref %><%= pdfHref.includes('?') ? '&' : '?' %>view=1">View PDF</a>
+          <% } %>
           <a class="button-link button-link-secondary" href="/split-sheet">Create another</a>
         </div>
       <% } %>

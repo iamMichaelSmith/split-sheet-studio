@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -27,7 +27,7 @@
         </div>
         <div class="auth-divider"><span>or</span></div>
       <% } %>
-      <form method="post" action="/login">
+      <form method="post" action="/login" id="loginForm">
         <input type="hidden" name="next" value="<%= next %>">
         <label for="email">Email</label>
         <input id="email" autocomplete="email" type="email" name="email" value="<%= values.email %>" required>
@@ -42,5 +42,6 @@
       </p>
     </div>
   </div>
+<%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#loginForm' }) %>
 </body>
 </html>

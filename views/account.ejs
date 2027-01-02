@@ -1,5 +1,5 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -22,7 +22,8 @@
         <% if (billingNotice === "success") { %><p class="small"><b>Billing updated.</b> Your plan will refresh after Stripe confirms the subscription.</p><% } %>
         <% if (billingNotice === "cancelled") { %><p class="small">Checkout was cancelled. Your current plan is unchanged.</p><% } %>
       </div>
-      <form method="post" action="/logout"><button class="secondary-button" type="submit">Sign out</button></form>
+      <form method="post" action="/logout" id="logoutForm"><button class="secondary-button" type="submit">Sign out</button></form>
+      <%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#logoutForm' }) %>
     </div>
 
     <nav class="account-tabs" aria-label="Account sections">
@@ -41,6 +42,7 @@
       <div class="account-primary-actions">
         <% if (usage.canCreate) { %>
           <a class="button-link account-primary-button" href="<%= splitSheetUrl %>">Create split sheet</a>
+          <a class="button-link button-link-secondary" href="<%= typeof checkInUrl !== 'undefined' ? checkInUrl : '/split-sheet/check-in' %>">Start QR check-in</a>
         <% } else { %>
           <a class="button-link account-primary-button" href="/account?tab=plans">Upgrade to create more</a>
         <% } %>
@@ -90,7 +92,23 @@
           <h2>Your Split Sheet Vault</h2>
           <p class="small">View, download, and keep track of the split sheets you have created or signed. Invited sheets are saved here at no charge.</p>
         </div>
-        <% if (usage.canCreate) { %><a class="button-link button-link-secondary" href="<%= splitSheetUrl %>">New split sheet</a><% } %>
+        <div class="vault-actions">
+          <% if (usage.canCreate) { %><a class="button-link button-link-secondary" href="<%= splitSheetUrl %>">New split sheet</a><% } %>
+          <% if (usage.canCreate) { %><a class="button-link button-link-secondary" href="<%= typeof checkInUrl !== 'undefined' ? checkInUrl : '/split-sheet/check-in' %>">QR check-in</a><% } %>
+        </div>
+      </div>
+      <div class="card legal-note">
+        <b>MLC-ready export</b>
+        <p class="small">Download composition registration rows for a date range. This is MLC-ready data aligned to The MLC public bulk-work field guide — not an official MLC template file. Master shares are excluded.</p>
+        <% if (typeof mlcBulkExportEnabled !== 'undefined' && mlcBulkExportEnabled) { %>
+          <form method="get" action="/account/exports/mlc-ready.csv" class="row">
+            <div><label for="mlc-from">From</label><input id="mlc-from" type="date" name="from"></div>
+            <div><label for="mlc-to">To</label><input id="mlc-to" type="date" name="to"></div>
+            <div><label>&nbsp;</label><button type="submit">Download MLC-ready CSV</button></div>
+          </form>
+        <% } else { %>
+          <p class="small">Multi-sheet MLC-ready export is included on Creator and Studio. <a href="/account?tab=plans">Upgrade to unlock</a>.</p>
+        <% } %>
       </div>
       <% if (vaultNotice === "archived") { %>
         <div class="card legal-note">Split sheet archived. It is hidden from the main vault.</div>
@@ -111,11 +129,39 @@
             <div>
               <div class="stat-label">Song name</div>
               <b><%= songName %></b>
-              <div class="small"><%= doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status %> · <%= doc.createdAt %> · ID <%= doc.id %></div>
+              <% const statusLabel = (typeof humanizeSplitStatus === 'function') ? humanizeSplitStatus(doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status) : (doc.status === 'archived' ? (doc.payload.archivedFromStatus || doc.status) : doc.status); %>
+              <div class="small">
+                <%= statusLabel %> · <%= doc.createdAt %> · ID <%= doc.id %>
+                <% if (doc.status === 'archived' && doc.payload && doc.payload.supersededAt) { %>
+                  · <span class="pill status-invited">Superseded by a newer revision</span>
+                <% } %>
+              </div>
+              <% if (doc.payload && doc.payload.revisionAuthorityNote) { %>
+                <div class="small"><%= doc.payload.revisionAuthorityNote %></div>
+              <% } %>
+              <% const legacySigners = (doc.payload && doc.payload.contributors || []).filter((c) => typeof isLegacyUnverifiedSignature === "function" ? isLegacyUnverifiedSignature(c, doc.payload) : (c && c.signedAt && !c.signedAgreementChecksum && c.signedIdentityRecord && c.signedIdentityRecord.historicalTermsUnverified)); %>
+              <% if (legacySigners.length) { %>
+                <div class="small">Earlier signature<%= legacySigners.length === 1 ? "" : "s" %>: <%= legacySigners.length %> collected before ownership terms were recorded at signing. Those historical terms are not independently verified.</div>
+              <% } %>
             </div>
             <div class="vault-actions">
               <a href="<%= pdfViewPath(doc) %>" target="_blank" rel="noopener">View</a>
               <a href="<%= pdfDownloadPath(doc) %>">Download</a>
+              <% if (typeof canViewRegistrationSummary === 'function' ? canViewRegistrationSummary(doc) : (canManageSplitSheet(doc) && doc.status === 'completed' && doc.payload && doc.payload.rightsScope !== 'master')) { %>
+                <a href="/account/split-sheets/<%= doc.id %>/registration">Registration summary</a>
+                <a href="/account/split-sheets/<%= doc.id %>/registration.csv">Registration CSV</a>
+              <% } %>
+              <% if (canManageSplitSheet(doc) && doc.status === 'check-in') { %>
+                <a href="/split-sheet/check-in/<%= doc.id %>">Open check-in</a>
+              <% } %>
+              <% if (canManageSplitSheet(doc) && doc.payload && doc.payload.activeRevisionId && doc.status === 'completed') { %>
+                <form method="post" action="/account/split-sheets/<%= doc.id %>/abandon-revision" class="vault-inline-form" data-confirm="Abandon the in-progress revision and keep this completed agreement authoritative?">
+                  <button type="submit">Abandon revision</button>
+                </form>
+              <% } %>
+              <% if (canManageSplitSheet(doc) && typeof revisionPathFor === 'function' && revisionPathFor(doc)) { %>
+                <a href="<%= revisionPathFor(doc) %>">Create a revision</a>
+              <% } %>
               <% if (canManageSplitSheet(doc)) { %>
               <form method="post" action="/account/split-sheets/<%= doc.id %>/archive" class="vault-inline-form" data-confirm="Archive this split sheet? It will be hidden from your main vault. Your monthly usage is unchanged.">
                 <button type="submit">Archive</button>
@@ -352,7 +398,7 @@
           <article>
             <div class="stat-label">For creators</div>
             <h3>Keep credits tied to the creative moment.</h3>
-            <p class="small">Artists, producers, and songwriters can document publishing splits, master ownership, beat agreements, topline credits, and collaboration details without leaving the music workflow.</p>
+            <p class="small">Artists, producers, and songwriters can document writer and publisher splits, beat agreements, topline credits, and collaboration details without leaving the music workflow.</p>
           </article>
           <article>
             <div class="stat-label">For licensing</div>
@@ -379,6 +425,7 @@
           <h2>Upgrade when your session volume grows</h2>
           <p class="small">Use these plans when you need more monthly split sheets or the studio toolkit in your workflow.</p>
           <p class="small">One credit is used when you first send a split sheet, including pending signatures. Free and Creator allowances reset each calendar month in UTC. Studio has no monthly cap. Archiving or deleting a sheet does not restore a credit.</p>
+          <p class="small stripe-merchant-disclosure">Paid checkout is processed by Stripe under <b>Blak Marigold Pro Multimedia</b> (Blak Marigold Pro LLC), the company behind Split Sheet Studio. Your bank or card statement may show that merchant name.</p>
         </div>
       </div>
       <div class="grid">
@@ -424,5 +471,6 @@
     </div>
     <% } %>
   </div>
+<%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#logoutForm' }) %>
 </body>
 </html>

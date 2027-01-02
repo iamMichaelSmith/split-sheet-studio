@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Split Sheet Studio | Music Split Sheets Inside Your DAW</title>
-  <meta name="description" content="Create music split sheets, validate composition and master ownership, collect remote signatures, and deliver final PDF records from the web or a native DAW plugin.">
+  <meta name="description" content="Create music split sheets on the web or in a DAW plugin. Validate composition splits, plus master splits on the web, collect signatures, and deliver final PDFs.">
   <link rel="canonical" href="https://splitsheetstudio.com/">
   <meta property="og:title" content="Split Sheet Studio | Lock the split. Keep the momentum.">
   <meta property="og:description" content="A studio-first split sheet workflow for artists, producers, songwriters, and managers—available on the web and as a Windows VST3 plugin and standalone app.">
@@ -17,7 +17,7 @@
   <meta name="twitter:image" content="<%= socialImageUrl %>">
   <meta name="theme-color" content="#171311">
   <link rel="stylesheet" href="/style.css?v=2">
-  <link rel="stylesheet" href="/premium.css?v=4">
+  <link rel="stylesheet" href="/premium.css?v=5">
   <script nonce="<%= cspNonce %>" type="application/ld+json"><%- siteSchema.jsonLdScript(siteSchema.homeGraph(supportEmail)) %></script>
   <script nonce="<%= cspNonce %>" type="application/ld+json">
   {
@@ -54,25 +54,28 @@
           <div class="eyebrow"><span class="eyebrow-dot"></span> Studio paperwork, without leaving the session</div>
           <h1>Lock the split.<br><span>Keep the momentum.</span></h1>
           <p class="hero-lede">Capture composition and master ownership, collect every signature, and deliver the final record before the session turns into an email chase.</p>
+          <p class="hero-free-offer">Free plan includes 3 split sheets every month on the website. No card required.</p>
           <div class="hero-actions">
             <a class="premium-button premium-button-primary" href="<%= signupUrl %>">Start free <span aria-hidden="true">→</span></a>
             <a class="premium-button premium-button-ghost" href="#plugin">Explore the plugin</a>
           </div>
         </div>
         <div class="hero-video" data-hero-video>
-          <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
-            <source src="/explainer-v4.mp4" type="video/mp4">
-            <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
-            Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
-          </video>
-          <%# Poster already includes a play button, so the overlay is the image plus a text label only. %>
-          <button type="button" class="hero-poster hero-poster-image" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
-            <picture>
-              <source type="image/webp" srcset="/explainer-v4-poster.webp">
-              <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
-            </picture>
-            <span class="hero-poster-label">Watch the 42-second demo</span>
-          </button>
+          <div class="hero-video-frame">
+            <video class="hero-explainer-player" id="hero-explainer-player" controls playsinline preload="metadata" width="1920" height="1080" poster="/explainer-v4-poster.webp" aria-labelledby="hero-explainer-title">
+              <source src="/explainer-v4.mp4" type="video/mp4">
+              <track kind="captions" src="/explainer-v4.vtt" srclang="en" label="English">
+              Your browser does not support HTML5 video. <a href="/explainer-v4.mp4">Download the explainer video</a>.
+            </video>
+            <%# Poster already includes a play button; the text label sits over the frame on desktop and below it on phones. %>
+            <button type="button" class="hero-poster hero-poster-image" id="hero-poster-button" aria-controls="hero-explainer-player" aria-label="Watch the 42-second demo" hidden>
+              <picture>
+                <source type="image/webp" srcset="/explainer-v4-poster.webp">
+                <img class="hero-poster-img" src="/explainer-v4-poster.jpg" width="1920" height="1080" alt="" decoding="async" fetchpriority="high">
+              </picture>
+            </button>
+          </div>
+          <label class="hero-poster-label" for="hero-poster-button" hidden>Watch the 42-second demo</label>
         </div>
       </section>
 
@@ -82,12 +85,15 @@
           if (!stage) return;
           var video = stage.querySelector('video');
           var poster = stage.querySelector('.hero-poster');
+          var label = stage.querySelector('.hero-poster-label');
           function reveal() {
             poster.hidden = true;
+            if (label) label.hidden = true;
             video.controls = true;
           }
           video.controls = false;
           poster.hidden = false;
+          if (label) label.hidden = false;
           poster.addEventListener('click', function () {
             reveal();
             video.focus();
@@ -106,7 +112,7 @@
             <div class="hero-proof" aria-label="Product highlights"><span>✓ Built in a working studio</span><span>✓ Remote or in-session signing</span><span>✓ Final PDF for every signer</span></div>
           </div>
           <div>
-            <p class="hero-video-caption">Split Sheet Studio is a Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer, publisher and master percentages, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
+            <p class="hero-video-caption">Split Sheet Studio is a web app, Windows VST3 plugin and standalone app for artists, producers, songwriters and studios. Add the song, add every contributor with writer and publisher percentages, plus master percentages in the web app, and review and send. Each total equals exactly 100 percent. Collect signatures in the room or by secure email link. Built in a working studio in Manor, Texas. Start free with three split sheets every month.</p>
             <details class="hero-video-transcript">
               <summary>Transcript</summary>
               <p>Who owns what, and at what percentage? Put it off and you risk arguments, delayed royalties, stalled sync deals.</p>

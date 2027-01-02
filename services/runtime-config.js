@@ -43,13 +43,10 @@ function validateProductionRuntime({
 
   if (parsedBaseUrl.protocol !== "https:") errors.push("PUBLIC_BASE_URL must use HTTPS");
   if (String(dbProvider).toLowerCase() !== "postgres") errors.push("DB_PROVIDER must be postgres");
-  const normalizedSessionStore = String(sessionStoreMode).toLowerCase();
-  if (!["redis", "memory"].includes(normalizedSessionStore)) {
-    errors.push("SESSION_STORE must be redis or memory");
-  }
-  if (normalizedSessionStore === "redis" && !environment.REDIS_URL) {
-    errors.push("REDIS_URL is required when SESSION_STORE=redis");
-  }
+  // Production deployments (including the live Proxmox/Compose stack) require shared Redis
+  // sessions. Memory mode remains available for local development only.
+  if (String(sessionStoreMode).toLowerCase() !== "redis") errors.push("SESSION_STORE must be redis");
+  if (!environment.REDIS_URL) errors.push("REDIS_URL is required");
   if (!cookieSecure) errors.push("COOKIE_SECURE must be true");
   if (String(pdfStorageMode).toLowerCase() !== "s3") errors.push("PDF_STORAGE must be s3");
   if (!environment.S3_BUCKET) errors.push("S3_BUCKET is required");

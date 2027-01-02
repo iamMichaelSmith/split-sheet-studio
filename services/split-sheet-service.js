@@ -1,3 +1,11 @@
+const {
+  agreementTermsChecksum,
+  bindSignatureToAgreement,
+  stampAgreementBinding,
+  stripClientLegacyBindingMarkers
+} = require("./agreement-integrity");
+const { applyContributorFieldChoices } = require("./contributor-fields");
+
 class SplitSheetValidationError extends Error {
   constructor(message, details = {}) {
     super(message);
@@ -40,6 +48,17 @@ function includesMasterRights(rightsScope) {
 }
 
 function normalizeContributor(raw = {}) {
+  let choices = {
+    pro: String(raw.pro || "").trim(),
+    ipi: String(raw.ipi || "").trim(),
+    publisherName: String(raw.publisherName || "").trim(),
+    publisherIpi: String(raw.publisherIpi || "").trim()
+  };
+  try {
+    choices = applyContributorFieldChoices(raw);
+  } catch {
+    // Keep raw values when choice modes are incomplete (drafts / partial API payloads).
+  }
   return {
     legalName: String(raw.legalName || "").trim(),
     stageName: String(raw.stageName || "").trim(),
@@ -47,10 +66,10 @@ function normalizeContributor(raw = {}) {
     address: String(raw.address || "").trim(),
     phone: String(raw.phone || "").trim(),
     email: String(raw.email || "").trim(),
-    pro: String(raw.pro || "").trim(),
-    ipi: String(raw.ipi || "").trim(),
-    publisherName: String(raw.publisherName || "").trim(),
-    publisherIpi: String(raw.publisherIpi || "").trim(),
+    pro: choices.pro,
+    ipi: choices.ipi,
+    publisherName: choices.publisherName,
+    publisherIpi: choices.publisherIpi,
     writerShare: normalizeNumber(raw.writerShare),
     publisherShare: normalizeNumber(raw.publisherShare),
     masterShare: normalizeNumber(raw.masterShare),
@@ -138,6 +157,17 @@ function hasEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(value || "").trim());
 }
 
+function hasInStudioSignature(contributor = {}) {
+  if (!String(contributor.typedSignatureName || "").trim()) return false;
+  try {
+    const { validateSignatureImage } = require("./signature-image");
+    validateSignatureImage(contributor.signatureData);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function parseContributors(input) {
   const contributorArray = parseContributorArrayInput(input);
   if (contributorArray) return contributorArray;
@@ -196,12 +226,18 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
   }
 
   if (!collectByInvite) {
-    const hasMissingLegalFields = contributors.some((contributor) =>
-      !contributor.typedSignatureName ||
-      !String(contributor.signatureData || "").startsWith("data:image/")
-    );
+    const hasMissingLegalFields = contributors.some((contributor) => !hasInStudioSignature(contributor));
     if (hasMissingLegalFields) {
       throw new SplitSheetValidationError("Each contributor must include typed signature name and drawn signature unless invite flow is enabled.", { field: "contributors" });
+    }
+  } else {
+    // Invite mode is per-contributor: keep any in-studio signatures already collected and
+    // only require remote signing for contributors who have not signed yet.
+    const unsignedWithoutEmail = contributors.filter((contributor) =>
+      !hasInStudioSignature(contributor) && !hasEmail(contributor.email)
+    );
+    if (unsignedWithoutEmail.length) {
+      throw new SplitSheetValidationError("Each remote invitee must include a valid email address.", { field: "contributors" });
     }
   }
 
@@ -239,28 +275,63 @@ async function buildSplitSheetPayload(input, { nextVersion, createSignerToken, s
     completedAt: collectByInvite ? null : nowIso(),
     auditTrail: [{ type: "proposal-created", at: nowIso() }],
     version: await nextVersion(input.songTitle),
-    contributors: contributors.map((contributor) => ({
-      ...contributor,
-      signerToken: collectByInvite ? createSignerToken() : null,
-      signerTokenExpiresAt: collectByInvite ? (typeof signerLinkExpiresAt === "function" ? signerLinkExpiresAt() : null) : null,
-      inviteSentAt: null,
-      inviteEmailStatus: collectByInvite ? "pending" : "not-required",
-      inviteEmailReason: null,
-      inviteCount: 0,
-      reminderSentAt: null,
-      reminderCount: 0,
-      viewedAt: null,
-      agreementAcceptedAt: collectByInvite ? null : nowIso(),
-      agreementVersion: "remote-split-v1",
-      signedAt: collectByInvite ? null : nowIso()
-    }))
+    contributors: contributors.map((contributor) => {
+      const signedInStudio = hasInStudioSignature(contributor);
+      const needsRemoteInvite = collectByInvite && !signedInStudio;
+      const signedNow = !collectByInvite || signedInStudio;
+      return {
+        ...contributor,
+        signingMethod: signedInStudio ? "in_studio" : (needsRemoteInvite ? "invite" : "in_studio"),
+        signerToken: needsRemoteInvite ? createSignerToken() : null,
+        signerTokenExpiresAt: needsRemoteInvite
+          ? (typeof signerLinkExpiresAt === "function" ? signerLinkExpiresAt() : null)
+          : null,
+        inviteSentAt: null,
+        inviteEmailStatus: needsRemoteInvite ? "pending" : (signedInStudio && collectByInvite ? "not-required" : "not-required"),
+        inviteEmailReason: null,
+        inviteCount: 0,
+        reminderSentAt: null,
+        reminderCount: 0,
+        viewedAt: null,
+        agreementAcceptedAt: signedNow ? nowIso() : null,
+        agreementVersion: "remote-split-v1",
+        signedAt: signedNow ? nowIso() : null
+      };
+    })
   };
+
+  // Bind any in-studio signatures to the exact ownership terms that were submitted.
+  // Stamp binding version so new docs fail closed; strip any client legacy markers.
+  stripClientLegacyBindingMarkers(payload);
+  stampAgreementBinding(payload);
+  payload.contributors = payload.contributors.map((contributor) => (
+    contributor.signedAt
+      ? bindSignatureToAgreement(contributor, payload, {
+        signedAt: contributor.signedAt,
+        legalName: contributor.legalName,
+        email: contributor.email,
+        role: contributor.role,
+        identityMethod: "in_studio",
+        agreementVersion: contributor.agreementVersion || "remote-split-v1"
+      })
+      : contributor
+  ));
+
+  // If invite mode ends with every contributor already signed in-studio, treat as complete.
+  const pendingInvitees = payload.contributors.filter((contributor) => !contributor.signedAt);
+  let effectiveCollectByInvite = collectByInvite;
+  if (collectByInvite && pendingInvitees.length === 0) {
+    effectiveCollectByInvite = false;
+    payload.collectSignaturesByInvite = false;
+    payload.allPartiesAgree = true;
+    payload.completedAt = nowIso();
+  }
 
   return {
     payload,
     contributors: payload.contributors,
     totals,
-    collectByInvite,
+    collectByInvite: effectiveCollectByInvite,
     recipientEmails
   };
 }
@@ -331,12 +402,39 @@ function summarizeSplitSheet(doc, baseUrl) {
   };
 }
 
-function detailSplitSheet(doc, baseUrl) {
+function redactContributorSecrets(contributor = {}) {
+  const {
+    signerToken,
+    signatureData,
+    signerIp,
+    signerUserAgent,
+    ...safe
+  } = contributor;
+  return {
+    ...safe,
+    // Presence flags only — never return raw capability tokens to API clients.
+    hasSignerToken: Boolean(signerToken),
+    hasSignatureImage: Boolean(signatureData)
+  };
+}
+
+function detailSplitSheet(doc, baseUrl, { includeSecrets = false } = {}) {
+  const payload = { ...(doc.payload || {}) };
+  if (!includeSecrets) {
+    delete payload.pdfAccessToken;
+    // sessionSignToken stays on the dedicated /qr endpoint; do not leak via detail JSON.
+    delete payload.sessionSignToken;
+    // revisionToken is returned to authorized owners so vault/API clients can open revise links.
+    // Invitee capability tokens remain redacted below.
+    if (Array.isArray(payload.contributors)) {
+      payload.contributors = payload.contributors.map(redactContributorSecrets);
+    }
+  }
   return {
     ...summarizeSplitSheet(doc, baseUrl),
     ownerUserId: doc.ownerUserId || null,
     ownerEmail: doc.ownerEmail || null,
-    payload: doc.payload || {}
+    payload
   };
 }
 
@@ -345,6 +443,7 @@ module.exports = {
   buildSplitSheetPayload,
   buildSplitSheetDraftPayload,
   detailSplitSheet,
+  hasInStudioSignature,
   includesCompositionRights,
   includesMasterRights,
   normalizeRightsScope,

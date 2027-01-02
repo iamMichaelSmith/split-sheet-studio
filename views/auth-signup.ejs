@@ -34,7 +34,7 @@
         </div>
         <div class="auth-divider"><span>or create with email</span></div>
       <% } %>
-      <form method="post" action="/signup">
+      <form method="post" action="/signup" id="signupForm">
         <input type="hidden" name="next" value="<%= signupNext %>">
         <label for="displayName">Display Name</label>
         <input id="displayName" autocomplete="name" name="displayName" value="<%= values.displayName %>" required>
@@ -64,5 +64,6 @@
       </p>
     </div>
   </div>
+<%- include('partials/clear-split-drafts', { clearDraftsFormSelector: '#signupForm' }) %>
 </body>
 </html>

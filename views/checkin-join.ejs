@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <title>Check in | Split Sheet Studio</title>
+  <link rel="stylesheet" href="/style.css?v=3">
+  <%- include('partials/analytics') %>
+  <%- include('partials/site-icons') %>
+</head>
+<body>
+  <div class="wrap signer-wrap signer-compact checkin-join-wrap">
+    <div class="signer-hero">
+      <%- include('partials/app-logo') %>
+      <span class="landing-kicker">Studio check-in</span>
+      <h1>Join <%= doc.payload.songTitle %></h1>
+      <p>Enter your own details. The session owner will set shares next. No account is created.</p>
+    </div>
+    <% if (error) { %><div class="card form-error"><b><%= error %></b></div><% } %>
+    <% if (success) { %>
+      <div class="card banner">
+        <b><%= success %></b>
+        <p class="small">Stay nearby. When the owner locks the sheet, you will sign from the studio QR.</p>
+      </div>
+    <% } else { %>
+    <form method="post" action="/split-sheet/check-in/<%= doc.id %>/<%= token %>" class="card signer-form" id="checkinJoinForm">
+      <label class="label-required" for="checkin-legalName">Legal name</label>
+      <input id="checkin-legalName" name="legalName" required autocomplete="name" value="<%= values.legalName || '' %>">
+
+      <label for="checkin-stageName">Stage name <span class="field-optional">(optional)</span></label>
+      <input id="checkin-stageName" name="stageName" autocomplete="nickname" value="<%= values.stageName || '' %>">
+
+      <label class="label-required" for="checkin-email">Email</label>
+      <input id="checkin-email" type="email" name="email" required autocomplete="email" value="<%= values.email || '' %>">
+
+      <label class="label-required" for="checkin-role">Role</label>
+      <input id="checkin-role" name="role" required placeholder="writer / producer / artist" value="<%= values.role || '' %>">
+
+      <label for="checkin-pro">PRO <span class="field-optional">(optional)</span></label>
+      <input id="checkin-pro" name="pro" list="pro-options" value="<%= values.pro || '' %>" placeholder="ASCAP, BMI, SESAC…">
+      <datalist id="pro-options">
+        <option value="ASCAP"></option>
+        <option value="BMI"></option>
+        <option value="SESAC"></option>
+        <option value="GMR"></option>
+        <option value="SOCAN"></option>
+        <option value="PRS"></option>
+      </datalist>
+
+      <label for="checkin-ipi">IPI / CAE <span class="field-optional">(optional)</span></label>
+      <input id="checkin-ipi" name="ipi" inputmode="numeric" value="<%= values.ipi || '' %>">
+
+      <label for="checkin-publisherName">Publisher <span class="field-optional">(optional)</span></label>
+      <input id="checkin-publisherName" name="publisherName" value="<%= values.publisherName || '' %>">
+
+      <label for="checkin-publisherIpi">Publisher IPI <span class="field-optional">(optional)</span></label>
+      <input id="checkin-publisherIpi" name="publisherIpi" inputmode="numeric" value="<%= values.publisherIpi || '' %>">
+
+      <button type="submit" class="checkin-submit">Check in to session</button>
+    </form>
+    <% } %>
+  </div>
+</body>
+</html>

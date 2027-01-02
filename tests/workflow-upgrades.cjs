@@ -225,6 +225,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
   assert.equal(qrPage.status, 200);
   const qrHtml = await qrPage.text();
   assert.match(qrHtml, /Pick your spot and sign|Scan to sign/i);
+  assert.match(qrHtml, /Pending signatures/);
+  assert.doesNotMatch(qrHtml, />pending-signatures</);
 
   const slotPage = await fetch(`${qrJson.url}?slot=0`);
   assert.equal(slotPage.status, 200);
@@ -234,6 +236,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
     "base64"
   );
+  // Non-blank 16x16 PNG for signature validation (1x1 placeholders are rejected).
+  const signaturePng = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAI0lEQVR42mMQERH5f2KLxn9yaQZKNINohlEXjLpg1AWDxAUAAHPvELQ+St8AAAAASUVORK5CYII=";
   const brandingSave = await fetch(`${app.baseUrl}/api/account/branding/logo`, {
     method: "POST",
     headers: {
@@ -268,7 +272,30 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
   });
   const svgBody = await svgSave.text();
   assert.equal(svgSave.status, 200, svgBody);
-  assert.equal(JSON.parse(svgBody).branding.hasLogo, true);
+  const svgJson = JSON.parse(svgBody);
+  assert.equal(svgJson.branding.hasLogo, true);
+
+  const fakePngAsGif = await fetch(`${app.baseUrl}/api/account/branding/logo`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      authorization: `Bearer ${token}`
+    },
+    body: JSON.stringify({
+      dataUrl: `data:image/png;base64,${Buffer.from("GIF89a-not-png").toString("base64")}`,
+      filename: "logo.png"
+    })
+  });
+  assert.equal(fakePngAsGif.status, 400);
+
+  const logoGet = await fetch(`${app.baseUrl}${svgJson.branding.logoUrl.replace(app.baseUrl, "")}`, {
+    headers: { cookie: ownerCookie }
+  });
+  assert.equal(logoGet.status, 200);
+  assert.equal(logoGet.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(logoGet.headers.get("content-security-policy"), "sandbox");
+  assert.match(String(logoGet.headers.get("content-type") || ""), /image\/svg\+xml/i);
+  await logoGet.arrayBuffer();
 
   // Creator/Free cannot upload logos.
   const freeApp = await startApp({
@@ -302,6 +329,14 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
     origin: app.baseUrl,
     referer: qrJson.url
   };
+  async function qrChecksum(slot) {
+    const page = await fetch(`${qrJson.url}?slot=${slot}`);
+    const html = await page.text();
+    const match = html.match(/name=["']agreementTermsChecksum["'][^>]*value=["']([^"']+)/)
+      || html.match(/value=["']([^"']+)["'][^>]*name=["']agreementTermsChecksum["']/);
+    assert.ok(match, `QR slot ${slot} must include agreementTermsChecksum`);
+    return match[1];
+  }
   const signResponse = await fetch(qrJson.url, {
     method: "POST",
     headers: formHeaders,
@@ -319,7 +354,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
       publisherIpi: "222",
       agreeToSplits: "yes",
       typedSignatureName: "Producer One",
-      signatureData: `data:image/png;base64,${tinyPng.toString("base64")}`
+      signatureData: signaturePng,
+      agreementTermsChecksum: await qrChecksum(0)
     }).toString()
   });
   const signHtml = await signResponse.text();
@@ -342,7 +378,8 @@ test("workflow APIs: roster, last crew, QR sign, branding gate, verification pag
       publisherIpi: "444",
       agreeToSplits: "yes",
       typedSignatureName: "Writer Two",
-      signatureData: `data:image/png;base64,${tinyPng.toString("base64")}`
+      signatureData: signaturePng,
+      agreementTermsChecksum: await qrChecksum(1)
     }).toString()
   });
   const signTwoHtml = await signTwo.text();

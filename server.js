@@ -12,7 +12,7 @@ const Stripe = require("stripe");
 const nodemailer = require("nodemailer");
 const PDFDocument = require("pdfkit");
 const SVGtoPDF = require("svg-to-pdfkit");
-const { S3Client, PutObjectCommand, GetObjectCommand, HeadBucketCommand } = require("@aws-sdk/client-s3");
+const { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, HeadBucketCommand } = require("@aws-sdk/client-s3");
 const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 const { SESv2Client, SendEmailCommand, ListEmailIdentitiesCommand } = require("@aws-sdk/client-sesv2");
 const { RedisStore } = require("connect-redis");
@@ -77,9 +77,63 @@ const {
   splitTotals,
   summarizeSplitSheet
 } = require("./services/split-sheet-service");
+const {
+  agreementTermsChecksum,
+  assertAllSignaturesMatchAgreement,
+  assertClientSawCurrentTerms,
+  assertDocumentMutable,
+  assertOwnershipUnlockedOrUnchanged,
+  assertQrJoinAllowed,
+  bindSignatureToAgreement,
+  hasSignedContributor,
+  isCompletedDocument,
+  sharesAreFrozen,
+  signatureMatchesAgreement,
+  stampAgreementBinding,
+  stripClientLegacyBindingMarkers,
+  AGREEMENT_BINDING_VERSION,
+  isLegacyAgreementBinding,
+  legacySignatureEvidenceLabel,
+  isServerLegacyMigratedSignature,
+  isDisplayLegacyUnverifiedSignature
+} = require("./services/agreement-integrity");
+const { validateSignatureImage } = require("./services/signature-image");
+const {
+  PRO_OPTIONS,
+  IPI_OPTIONS,
+  PUBLISHER_OPTIONS,
+  applyContributorFieldChoices,
+  choiceModesFromContributor,
+  pdfFieldLabel
+} = require("./services/contributor-fields");
+const { csvCell } = require("./services/csv-format");
+const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
+const { createMonitoring } = require("./services/monitoring");
 const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template-pdf");
+const {
+  buildMlcReadyRows,
+  buildRegistrationSummary,
+  filterCompletedOwnedSheets,
+  mlcBulkExportEnabled: mlcBulkExportEnabledForPlan,
+  registrationCsvMatrix
+} = require("./services/registration-export-service");
+const {
+  CHECKIN_STATUS,
+  addCheckInParticipant,
+  checkInOpen,
+  closeCheckInSession,
+  assertValidCheckInToken,
+  ensureCheckInPayload,
+  getCheckInState,
+  isCheckInDoc,
+  lockCheckInSession,
+  publicCheckInRoster,
+  removeCheckInParticipant
+} = require("./services/checkin-session-service");
+const monitoring = createMonitoring({ environment: process.env });
 
 const app = express();
+app.disable("x-powered-by");
 const PORT = process.env.PORT || 5050;
 const HOST = process.env.HOST || "0.0.0.0";
 const baseUrl = process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`;
@@ -88,6 +142,7 @@ const appHost = baseOrigin.hostname.toLowerCase();
 const rootDomain = String(process.env.ROOT_DOMAIN || appHost.replace(/^app\./, "")).toLowerCase();
 const marketingHosts = new Set([rootDomain, `www.${rootDomain}`].filter(Boolean));
 const trustProxy = String(process.env.TRUST_PROXY || "false").toLowerCase() === "true";
+const proxyHopCount = trustProxyHops(process.env);
 const dbProvider = process.env.DB_PROVIDER || "sqlite";
 const sessionStoreMode = String(process.env.SESSION_STORE || (process.env.REDIS_URL ? "redis" : "memory")).toLowerCase();
 const dataDir = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, "data");
@@ -97,6 +152,12 @@ const authDbPath = process.env.DB_PATH ? path.resolve(process.env.DB_PATH) : pat
 const pdfLogoMarkPath = path.join(__dirname, "public", "pdf-logo-mark.png");
 const cookieSecure = String(process.env.COOKIE_SECURE || "false") === "true";
 const productionRuntime = String(process.env.NODE_ENV || "").toLowerCase() === "production";
+const appBuildCommit = String(process.env.APP_BUILD_COMMIT || "").trim();
+const appReleaseId = String(process.env.APP_RELEASE_ID || "").trim();
+// Prefer the commit baked into the image so a stale APP_RELEASE_ID cannot misidentify the build.
+const appReleaseLabel = appBuildCommit && appBuildCommit !== "unknown"
+  ? appBuildCommit
+  : (appReleaseId || "development");
 const csrfProtectionEnabled = String(process.env.CSRF_PROTECTION_ENABLED || (productionRuntime ? "true" : "false")).toLowerCase() === "true";
 const cookieMaxAgeMs = 1000 * 60 * 60 * 8;
 const sessionTtlSeconds = Math.max(60, Math.floor(cookieMaxAgeMs / 1000));
@@ -232,8 +293,13 @@ const stripeEnabled = Boolean(stripeClient);
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 app.locals.siteSchema = require("./content/site-schema");
+app.locals.PRO_OPTIONS = PRO_OPTIONS;
+app.locals.IPI_OPTIONS = IPI_OPTIONS;
+app.locals.PUBLISHER_OPTIONS = PUBLISHER_OPTIONS;
+app.locals.choiceModesFromContributor = choiceModesFromContributor;
 if (trustProxy) {
-  app.set("trust proxy", 1);
+  // Cloudflare Tunnel → Caddy → Node is typically two hops (override with TRUST_PROXY_HOPS).
+  app.set("trust proxy", proxyHopCount || 2);
 }
 app.use("/api/stripe/webhook", express.raw({ type: "application/json", limit: "2mb" }));
 app.use(compression({
@@ -278,10 +344,15 @@ app.use((req, res, next) => {
     req.path === "/account" || req.path.startsWith("/account/")
     || req.path === "/admin" || req.path.startsWith("/admin/")
     || req.path === "/split-sheet" || req.path.startsWith("/split-sheet/")
+    || req.path === "/verify-email" || req.path.startsWith("/verify-email/")
     || req.path.startsWith("/api/")
   ) {
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Robots-Tag", "noindex, nofollow");
+  }
+  if (req.path === "/verify-email" || req.path.startsWith("/verify-email/")) {
+    // Keep CSRF-compatible origin for any follow-on same-origin posts from auth pages.
+    res.setHeader("Referrer-Policy", "strict-origin");
   }
   res.on("finish", () => {
     if (req.path.startsWith("/style") || req.path.startsWith("/premium") || req.path.match(/\.(png|jpe?g|gif|webp|avif|svg|ico|woff2?|css|js|mp4)$/i)) return;
@@ -401,32 +472,182 @@ function appendAuditEvent(doc, event) {
   doc.payload.auditTrail.push({ ...event, at: event.at || nowIso() });
 }
 function pdfDownloadFilename(id, kind = "final") { return `split-sheet-${id}-${kind}.pdf`; }
+const pdfLinkTtlHours = Math.max(1, Number(process.env.PDF_LINK_TTL_HOURS || 168));
+function pdfLinkSecret() {
+  const secret = process.env.PDF_LINK_SECRET || process.env.API_TOKEN_SECRET || process.env.SESSION_SECRET || "";
+  if (productionRuntime && !secret) {
+    throw new Error("PDF_LINK_SECRET must be configured in production");
+  }
+  return secret || "split-sheet-studio-local-pdf-links";
+}
 function fallbackPdfAccessToken(doc) {
-  const secret = process.env.PDF_LINK_SECRET || process.env.API_TOKEN_SECRET || process.env.SESSION_SECRET || "split-sheet-studio-local-pdf-links";
   return crypto
-    .createHmac("sha256", secret)
+    .createHmac("sha256", pdfLinkSecret())
     .update(`${doc.id}:${doc.createdAt || ""}`)
     .digest("hex");
 }
+function mintPdfAccessToken(doc, { ttlHours = pdfLinkTtlHours, purpose = "final" } = {}) {
+  const expiresAtMs = Date.now() + (ttlHours * 60 * 60 * 1000);
+  const expiresAt = new Date(expiresAtMs).toISOString();
+  const nonce = nanoid(12);
+  const epoch = String(doc?.payload?.pdfLinkEpoch || "1");
+  const kind = purpose === "interim" ? "interim" : "final";
+  const signature = crypto
+    .createHmac("sha256", pdfLinkSecret())
+    .update(`${doc.id}:${expiresAt}:${nonce}:${epoch}:${kind}`)
+    .digest("hex");
+  return {
+    token: `${Buffer.from(expiresAt).toString("base64url")}.${nonce}.${kind}.${signature}`,
+    expiresAt,
+    purpose: kind
+  };
+}
+function parsePdfAccessToken(rawToken) {
+  const value = String(rawToken || "").trim();
+  if (!value) return null;
+  const parts = value.split(".");
+  // v2 tokens: expires.nonce.purpose.signature
+  if (parts.length === 4) {
+    try {
+      const expiresAt = Buffer.from(parts[0], "base64url").toString("utf8");
+      return { expiresAt, nonce: parts[1], purpose: parts[2], signature: parts[3], token: value, version: 2 };
+    } catch {
+      return null;
+    }
+  }
+  // v1 minted tokens: expires.nonce.signature
+  if (parts.length === 3) {
+    try {
+      const expiresAt = Buffer.from(parts[0], "base64url").toString("utf8");
+      return { expiresAt, nonce: parts[1], purpose: "final", signature: parts[2], token: value, version: 1 };
+    } catch {
+      return { legacy: true, token: value };
+    }
+  }
+  return { legacy: true, token: value };
+}
+const PDF_LEGACY_GRACE_DAYS = Number(process.env.PDF_LEGACY_LINK_GRACE_DAYS || 90);
+// Grace starts at the persisted deploy/rollout instant (see resolvePdfLegacyRolloutAt).
+// Optional env PDF_LEGACY_LINK_ROLLOUT_AT overrides and is stored on first boot if missing.
+let pdfLegacyRolloutAtIso = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "").trim() || null;
+const PDF_LEGACY_ROLLOUT_OP_ID = "pdf_legacy_link_rollout_at";
+const REVISION_PENDING_TTL_DAYS = Math.max(1, Number(process.env.REVISION_PENDING_TTL_DAYS || 30));
+const finalPdfRegenInFlight = new Map();
+function pdfLegacyRolloutMs() {
+  const parsed = Date.parse(pdfLegacyRolloutAtIso || "");
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+function documentAllowsLegacyPdfToken(doc) {
+  // Permanent v0 tokens only for pre-v2 documents still inside the grace window.
+  const version = Number(doc?.payload?.pdfLinkVersion || 0);
+  if (version >= 2) return false;
+  if (doc?.payload?.pdfAccessRevokedAt) return false;
+  scheduleLegacyPdfExpiration(doc);
+  const expireAt = doc?.payload?.pdfLegacyLinksExpireAt;
+  if (!expireAt) return false;
+  return !isPast(expireAt);
+}
+function scheduleLegacyPdfExpiration(doc) {
+  doc.payload = doc.payload || {};
+  if (Number(doc.payload.pdfLinkVersion || 0) >= 2) return doc;
+  if (!doc.payload.pdfLegacyLinksExpireAt) {
+    const days = Number.isFinite(PDF_LEGACY_GRACE_DAYS) && PDF_LEGACY_GRACE_DAYS > 0 ? PDF_LEGACY_GRACE_DAYS : 90;
+    const baseMs = pdfLegacyRolloutMs();
+    doc.payload.pdfLegacyLinksExpireAt = new Date(baseMs + (days * 24 * 60 * 60 * 1000)).toISOString();
+    doc.payload.pdfLegacyLinkPolicy = `Permanent pre-v2 download tokens remain valid until ${doc.payload.pdfLegacyLinksExpireAt}. After that date, request a fresh link or download from the vault. Completing a revision archives the previous record and revokes its emailed links.`;
+  }
+  return doc;
+}
+function pdfAccessTokenValid(doc, rawToken, { purpose = "final" } = {}) {
+  const parsed = parsePdfAccessToken(rawToken);
+  if (!parsed) return false;
+  if (parsed.legacy) {
+    if (!documentAllowsLegacyPdfToken(doc)) return false;
+    const expected = String(doc?.payload?.pdfAccessToken || fallbackPdfAccessToken(doc));
+    return constantTimeEqual(expected, parsed.token);
+  }
+  if (isPast(parsed.expiresAt)) return false;
+  if (String(parsed.purpose || "final") !== String(purpose || "final")) return false;
+  const epoch = String(doc?.payload?.pdfLinkEpoch || "1");
+  if (parsed.version === 2) {
+    const expected = crypto
+      .createHmac("sha256", pdfLinkSecret())
+      .update(`${doc.id}:${parsed.expiresAt}:${parsed.nonce}:${epoch}:${parsed.purpose || "final"}`)
+      .digest("hex");
+    return constantTimeEqual(expected, parsed.signature);
+  }
+  // v1 minted tokens omit epoch in the HMAC. Treat any revocation or epoch bump as invalid.
+  if (doc?.payload?.pdfAccessRevokedAt || Number(epoch) > 1) return false;
+  const expectedV1 = crypto
+    .createHmac("sha256", pdfLinkSecret())
+    .update(`${doc.id}:${parsed.expiresAt}:${parsed.nonce}`)
+    .digest("hex");
+  return constantTimeEqual(expectedV1, parsed.signature);
+}
 function ensurePdfAccessToken(doc) {
   doc.payload = doc.payload || {};
+  // Do not silently upgrade unversioned legacy docs (permanent token era) to v2.
+  // Absence of pdfLinkVersion with an existing pdfAccessToken means pre-v2 / legacy.
+  const hasLegacyPermanentToken = Boolean(doc.payload.pdfAccessToken)
+    && (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "" || Number(doc.payload.pdfLinkVersion) === 0);
+  if (!hasLegacyPermanentToken && (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "")) {
+    doc.payload.pdfLinkVersion = 2;
+  }
+  if (!doc.payload.pdfLinkEpoch) doc.payload.pdfLinkEpoch = "1";
+  scheduleLegacyPdfExpiration(doc);
+  // Stable secret material remains for account-authorized downloads and legacy pre-release docs.
   if (!doc.payload.pdfAccessToken) {
     doc.payload.pdfAccessToken = fallbackPdfAccessToken(doc);
+    if (doc.payload.pdfLinkVersion == null || doc.payload.pdfLinkVersion === "") {
+      doc.payload.pdfLinkVersion = 2;
+    }
   }
   return doc.payload.pdfAccessToken;
 }
-function pdfDownloadUrl(doc) {
-  return `${baseUrl}/split-sheet/pdf/${doc.id}?token=${encodeURIComponent(ensurePdfAccessToken(doc))}`;
+function revokePdfAccessLinks(doc) {
+  doc.payload = doc.payload || {};
+  ensurePdfAccessToken(doc);
+  doc.payload.pdfLinkEpoch = String(Number(doc.payload.pdfLinkEpoch || 1) + 1);
+  doc.payload.pdfAccessRevokedAt = nowIso();
+  doc.payload.pdfAccessToken = fallbackPdfAccessToken(doc);
+  return doc;
 }
-function pdfDownloadPath(doc) {
-  return `/split-sheet/pdf/${doc.id}?token=${encodeURIComponent(ensurePdfAccessToken(doc))}`;
+function issuePdfDownloadToken(doc, { purpose = "final" } = {}) {
+  ensurePdfAccessToken(doc);
+  return mintPdfAccessToken(doc, { purpose }).token;
 }
-function pdfViewPath(doc) {
-  return `${pdfDownloadPath(doc)}&view=1`;
+function pdfDownloadUrl(doc, { purpose = "final" } = {}) {
+  return `${baseUrl}/split-sheet/pdf/${doc.id}?token=${encodeURIComponent(issuePdfDownloadToken(doc, { purpose }))}`;
+}
+function pdfDownloadPath(doc, { purpose = "final" } = {}) {
+  return `/split-sheet/pdf/${doc.id}?token=${encodeURIComponent(issuePdfDownloadToken(doc, { purpose }))}`;
+}
+function pdfViewPath(doc, { purpose = "final" } = {}) {
+  return `${pdfDownloadPath(doc, { purpose })}&view=1`;
+}
+function queryScalar(value) {
+  if (Array.isArray(value)) return value.length ? value[value.length - 1] : "";
+  return value;
 }
 function wantsInlinePdf(req) {
-  return String(req.query.view || req.query.disposition || "").toLowerCase() === "1"
-    || String(req.query.view || req.query.disposition || "").toLowerCase() === "inline";
+  const raw = queryScalar(req.query.view ?? req.query.disposition);
+  const normalized = String(raw || "").trim().toLowerCase();
+  return normalized === "1" || normalized === "inline";
+}
+function humanizeSplitStatus(status) {
+  const key = String(status || "").trim().toLowerCase();
+  const labels = {
+    draft: "Draft",
+    "pending-signatures": "Pending signatures",
+    completed: "Completed",
+    archived: "Archived"
+  };
+  if (labels[key]) return labels[key];
+  return String(status || "")
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ") || "Unknown";
 }
 function pdfContentDisposition(id, kind = "final", inline = false) {
   return `${inline ? "inline" : "attachment"}; filename="${pdfDownloadFilename(id, kind)}"`;
@@ -503,7 +724,7 @@ async function enrollSignupJourney(user, nextPath) {
 
 const loginAttempts = new Map();
 function loginKey(req) {
-  return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown");
+  return clientIpKey(req);
 }
 function canAttemptLogin(req) {
   const key = loginKey(req);
@@ -564,6 +785,12 @@ function sourceFromHost(host) {
   return normalized;
 }
 
+function scrubSensitivePath(pathname = "") {
+  return String(pathname || "/")
+    .replace(/\/verify-email\/[^/?#]+/gi, "/verify-email/[redacted]")
+    .replace(/([?&]token=)[^&]+/gi, "$1[redacted]")
+    .replace(/\/split-sheet\/(?:sign|qr|revise)\/[^/]+\/[^/?#]+/gi, (match) => match.replace(/\/[^/]+$/, "/[redacted]"));
+}
 function attributionFromRequest(req, { includeDirect = false } = {}) {
   const query = req.query || {};
   const referrer = externalReferrerHost(req);
@@ -582,7 +809,7 @@ function attributionFromRequest(req, { includeDirect = false } = {}) {
     campaign: compactText(query.utm_campaign, 140),
     content: compactText(query.utm_content, 140),
     term: compactText(query.utm_term, 140),
-    landingPath: compactText(req.originalUrl || req.url || req.path || "/", 240),
+    landingPath: compactText(scrubSensitivePath(req.originalUrl || req.url || req.path || "/"), 240),
     referrer: compactText(referrer, 240),
     capturedAt: timestamp
   };
@@ -680,15 +907,51 @@ function groupRows(map) {
 }
 
 function requestIp(req) {
-  return String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "");
+  return trustedClientIp(req, { trustProxy, environment: process.env });
 }
 
 function clientIpKey(req) {
-  return String(req.ip || requestIp(req) || "unknown").trim().toLowerCase();
+  return trustedClientIpKey(req, { trustProxy, environment: process.env });
 }
 
 function isStagingHost(req) {
   return /^staging\./i.test(requestHost(req));
+}
+
+function signUpGaParams(method) {
+  // Google Ads imports the GA4 event name "sign_up" as the YouTube campaign goal.
+  // Reserve it for acquisition signups only — never for invited collaborators.
+  return { method };
+}
+
+function saveSession(req) {
+  return new Promise((resolve, reject) => {
+    if (!req.session) return resolve();
+    req.session.save((error) => (error ? reject(error) : resolve()));
+  });
+}
+
+function isInviteConversionPath(pathname = "") {
+  const value = String(pathname || "");
+  if (isSigningInvitePath(value)) return true;
+  // Post-sign vault claim must not count as Ads acquisition sign_up.
+  return /^\/account\/claim-sheets(?:\?|$)/.test(value) || /^\/account\?.*\bclaim=1\b/.test(value);
+}
+
+function queueAcquisitionSignUp(req, method, nextPath = "") {
+  if (isInviteConversionPath(nextPath) || isSigningInvitePath(nextPath)) return null;
+  return queueGaEvent(req, "sign_up", signUpGaParams(method));
+}
+
+function signerSuccessRenderModel(req, overrides = {}) {
+  // Claim path enrolls as invited conversion and avoids Google Ads sign_up.
+  const vaultNext = encodeURIComponent("/account/claim-sheets?claim=1&tab=vault");
+  return {
+    showVaultSignupCta: !req.webUser?.id,
+    signupVaultUrl: `/signup?next=${vaultNext}`,
+    fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    ...overrides
+  };
 }
 
 function queueGaEvent(req, name, params = {}) {
@@ -884,7 +1147,45 @@ async function listUserSplitSheets(user) {
     participantUserId: user.id,
     type: "split-sheet"
   });
-  return submissions.filter((doc) => String(doc.status || "").toLowerCase() !== "archived" || (!canAccessSplitSheet(doc, user) && canReadSharedSplitSheet(doc, user)));
+  return submissions.filter((doc) => {
+    const status = String(doc.status || "").toLowerCase();
+    if (status !== "archived") return true;
+    // Keep revision-superseded completed packets visible to owners (PDF still available).
+    if (doc?.payload?.supersededAt && canAccessSplitSheet(doc, user)) return true;
+    // Shared readers historically kept archived sheets; preserve that behavior.
+    if (!canAccessSplitSheet(doc, user) && canReadSharedSplitSheet(doc, user)) return true;
+    return false;
+  });
+}
+
+async function claimSplitSheetsForUser(user) {
+  const email = String(user?.email || "").trim().toLowerCase();
+  if (!user?.id || !email) return { claimed: 0 };
+  // Only attach sheets after the mailbox is verified (or OAuth-verified accounts).
+  if (requireEmailVerification && !user.emailVerifiedAt && !user.oauthProvider) {
+    return { claimed: 0, skipped: "unverified" };
+  }
+  const submissions = await submissionStore.listSubmissions({ type: "split-sheet" });
+  let claimed = 0;
+  for (const doc of submissions) {
+    if (doc.type !== "split-sheet") continue;
+    let changed = false;
+    for (const contributor of doc.payload?.contributors || []) {
+      if (String(contributor.email || "").trim().toLowerCase() !== email) continue;
+      if (contributor.accountUserId === user.id) continue;
+      if (contributor.accountUserId && contributor.accountUserId !== user.id) continue;
+      contributor.accountUserId = user.id;
+      contributor.vaultClaimedAt = nowIso();
+      changed = true;
+    }
+    if (changed) {
+      appendAuditEvent(doc, { type: "vault-claimed-by-email", userId: user.id, email });
+      doc.updatedAt = nowIso();
+      await saveSubmissionRow(doc);
+      claimed += 1;
+    }
+  }
+  return { claimed };
 }
 
 async function usageSummaryForUser(user) {
@@ -920,8 +1221,8 @@ function splitSheetSummary(doc) {
   return summary;
 }
 
-function splitSheetDetail(doc) {
-  const detail = detailSplitSheet(doc, baseUrl);
+function splitSheetDetail(doc, { includeSecrets = false } = {}) {
+  const detail = detailSplitSheet(doc, baseUrl, { includeSecrets });
   detail.pdfUrl = pdfDownloadUrl(doc);
   return detail;
 }
@@ -930,9 +1231,21 @@ function splitSheetSongName(doc) {
   return String(doc?.payload?.songTitle || doc?.payload?.title || doc?.payload?.song || doc?.payload?.workTitle || "Untitled song").trim();
 }
 
+function pdfPurposeForDoc(doc) {
+  const status = String(doc?.status || "").toLowerCase();
+  if (status === "completed") return "final";
+  // Archived completed packets remain final downloads for emailed/token links.
+  if (status === "archived" && String(doc?.payload?.archivedFromStatus || "").toLowerCase() === "completed") {
+    return "final";
+  }
+  if (doc?.payload?.completedAt && status !== "pending-signatures" && status !== "draft") return "final";
+  return "interim";
+}
+
 function canDownloadSplitPdf(req, doc) {
   const suppliedToken = String(req.query.token || "").trim();
-  if (suppliedToken && constantTimeEqual(suppliedToken, ensurePdfAccessToken(doc))) {
+  const purpose = pdfPurposeForDoc(doc);
+  if (suppliedToken && pdfAccessTokenValid(doc, suppliedToken, { purpose })) {
     return true;
   }
   if (req.session?.isAdmin) {
@@ -1263,7 +1576,7 @@ function drawDetailRow(pdf, label, value, x, y, width) {
   pdf.fillColor("#111111").fontSize(9).text(safeText(value), x, y + 10, { width });
 }
 
-function drawContributorDetailSection(pdf, contributor, index, rightsScope = "composition") {
+function drawContributorDetailSection(pdf, contributor, index, rightsScope = "composition", payload = {}) {
   ensurePdfSpace(pdf, 470);
   const left = pdf.page.margins.left;
   const width = pdf.page.width - pdf.page.margins.left - pdf.page.margins.right;
@@ -1288,11 +1601,11 @@ function drawContributorDetailSection(pdf, contributor, index, rightsScope = "co
   drawDetailRow(pdf, "Phone", contributor.phone, col1, y, colWidth);
   drawDetailRow(pdf, "Address", contributor.address, col2, y, colWidth);
   y += 34;
-  drawDetailRow(pdf, "PRO", contributor.pro, col1, y, colWidth);
-  drawDetailRow(pdf, "IPI / CAE", contributor.ipi, col2, y, colWidth);
+  drawDetailRow(pdf, "PRO", pdfFieldLabel("pro", contributor.pro), col1, y, colWidth);
+  drawDetailRow(pdf, "IPI / CAE", pdfFieldLabel("ipi", contributor.ipi), col2, y, colWidth);
   y += 28;
-  drawDetailRow(pdf, "Publisher Name", contributor.publisherName, col1, y, colWidth);
-  drawDetailRow(pdf, "Publisher IPI / CAE", contributor.publisherIpi, col2, y, colWidth);
+  drawDetailRow(pdf, "Publisher Name", pdfFieldLabel("publisher", contributor.publisherName), col1, y, colWidth);
+  drawDetailRow(pdf, "Publisher IPI / CAE", pdfFieldLabel("publisherIpi", contributor.publisherIpi), col2, y, colWidth);
   y += 34;
   drawDetailRow(pdf, "Writer Share", formatPercent(contributor.writerShare), col1, y, colWidth);
   drawDetailRow(pdf, "Publisher Share", formatPercent(contributor.publisherShare), col2, y, colWidth);
@@ -1342,6 +1655,19 @@ function drawContributorDetailSection(pdf, contributor, index, rightsScope = "co
   drawDetailRow(pdf, "Signed At", formatIsoLabel(contributor.signedAt), left + 330, signatureTop + 132, 180);
   drawDetailRow(pdf, "Email Confirmation", contributor.email, left + 330, signatureTop + 172, 180);
   drawDetailRow(pdf, "Agreement Confirmed", formatIsoLabel(contributor.agreementAcceptedAt), left + 16, signatureTop + 194, 250);
+  const legacyEvidence = legacySignatureEvidenceLabel(contributor, payload);
+  if (legacyEvidence) {
+    pdf.fillColor("#7a3b00").fontSize(7.5).text(legacyEvidence, left + 16, signatureTop + 230, {
+      width: width - 32
+    });
+  } else if (contributor.signedAt && String(contributor.signedAgreementChecksum || "").trim()) {
+    pdf.fillColor("#3d5a3d").fontSize(7.5).text(
+      "Signature bound to ownership terms captured at signing time.",
+      left + 16,
+      signatureTop + 230,
+      { width: width - 32 }
+    );
+  }
 
   pdf.restore();
   pdf.y = top + 486;
@@ -1416,7 +1742,12 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
   const payload = docJson.payload || {};
   const contributors = payload.contributors || [];
   const totals = splitTotals(contributors);
-  const auditChecksum = checksumFor(docJson);
+  // Final PDFs must print the stored record checksum. Recomputing after auditChecksum
+  // (and related fields) are saved would hash a different payload and mismatch verification.
+  const recordedChecksum = String(payload.auditChecksum || "").trim();
+  const auditChecksum = (!options.pendingSummary && recordedChecksum)
+    ? recordedChecksum
+    : checksumFor(docJson);
   const packetLabel = options.pendingSummary ? "Signature Packet Summary" : "Final Executed Split Sheet";
   const branding = options.branding || {};
   const verificationUrl = verificationUrlFor(docJson, baseUrl);
@@ -1517,7 +1848,7 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
       headerOptions
     );
     drawSectionHeading(pdf, "Contributor Details");
-    drawContributorDetailSection(pdf, contributor, index, payload.rightsScope);
+    drawContributorDetailSection(pdf, contributor, index, payload.rightsScope, payload);
   });
 
   nextPage();
@@ -1530,13 +1861,20 @@ function renderSplitSheetPdf(pdf, docJson, options = {}) {
   drawAgreementLanguage(pdf, payload);
 
   drawSectionHeading(pdf, "Execution Audit");
+  const legacyCount = (payload.contributors || []).filter((row) => isDisplayLegacyUnverifiedSignature(row, payload)).length;
   drawKeyValueGrid(pdf, [
     { label: "All parties confirmed", value: payload.allPartiesAgree ? "Yes" : "No" },
     { label: "Completed at", value: formatIsoLabel(payload.completedAt) },
     { label: "Audit events", value: String((payload.auditTrail || []).length) },
     { label: "Record checksum", value: auditChecksum },
     { label: "Verification ID", value: verificationId },
-    { label: "Verification URL", value: verificationUrl }
+    { label: "Verification URL", value: verificationUrl },
+    ...(legacyCount
+      ? [{
+        label: "Legacy signatures",
+        value: `${legacyCount} collected before ownership terms were recorded at signing. Those historical terms are not independently verified.`
+      }]
+      : [])
   ]);
   if (options.verificationQrPng) {
     ensurePdfSpace(pdf, 88);
@@ -1631,9 +1969,95 @@ async function streamStoredFinalPdf(docJson, res, options = {}) {
   return true;
 }
 
+function isS3NotFoundError(error) {
+  const status = Number(error?.$metadata?.httpStatusCode || 0);
+  const name = String(error?.name || error?.Code || "");
+  return status === 404 || name === "NotFound" || name === "NoSuchKey";
+}
+
+async function storedFinalPdfMissing(docJson) {
+  if (fs.existsSync(splitPdfPath(docJson.id))) return false;
+  const remotePdf = docJson?.payload?.finalPdfStorage;
+  if (!remotePdf || remotePdf.provider !== "s3" || !remotePdf.bucket || !remotePdf.key || !s3Client) {
+    return true;
+  }
+  try {
+    await s3Client.send(new HeadObjectCommand({
+      Bucket: remotePdf.bucket,
+      Key: remotePdf.key
+    }));
+    return false;
+  } catch (error) {
+    if (isS3NotFoundError(error)) return true;
+    const wrapped = new Error(error.message || "Transient PDF storage error");
+    wrapped.code = "PDF_STORAGE_TRANSIENT";
+    wrapped.cause = error;
+    throw wrapped;
+  }
+}
+
+async function regenerateMissingFinalPdf(docJson) {
+  const existing = finalPdfRegenInFlight.get(docJson.id);
+  if (existing) return existing;
+  const work = (async () => {
+    const expectedUpdatedAt = docJson.updatedAt;
+    const recordedChecksum = String(docJson.payload?.auditChecksum || "").trim();
+    const regenerated = await generateFinalSplitPdf(docJson);
+    docJson.payload = docJson.payload || {};
+    if (!recordedChecksum) {
+      docJson.payload.auditChecksum = regenerated.auditChecksum;
+    }
+    docJson.updatedAt = nowIso();
+    const saved = await saveSubmissionIfUnchanged(docJson, expectedUpdatedAt);
+    if (!saved) {
+      const latest = await loadSubmission(docJson.id);
+      if (latest) Object.assign(docJson, latest);
+    }
+    return regenerated;
+  })();
+  finalPdfRegenInFlight.set(docJson.id, work);
+  try {
+    return await work;
+  } finally {
+    finalPdfRegenInFlight.delete(docJson.id);
+  }
+}
+
+async function resolvePdfLegacyRolloutAt() {
+  // Additive: persists one launch_operations row. Env override wins when set; otherwise DB, else first boot.
+  const envOverride = String(process.env.PDF_LEGACY_LINK_ROLLOUT_AT || "").trim();
+  const envIso = envOverride && Number.isFinite(Date.parse(envOverride))
+    ? new Date(envOverride).toISOString()
+    : null;
+  await launchStore.withLock("pdf-legacy-rollout", async () => {
+    const existing = await launchStore.get(PDF_LEGACY_ROLLOUT_OP_ID);
+    const existingIso = existing && (existing.iso || existing.at || existing);
+    const existingValid = existingIso && typeof existingIso === "string" && Number.isFinite(Date.parse(existingIso));
+    if (envIso) {
+      pdfLegacyRolloutAtIso = envIso;
+      if (!existingValid) {
+        await launchStore.set(PDF_LEGACY_ROLLOUT_OP_ID, { iso: envIso, source: "env" });
+      }
+      return;
+    }
+    if (existingValid) {
+      pdfLegacyRolloutAtIso = existingIso;
+      return;
+    }
+    const iso = nowIso();
+    await launchStore.set(PDF_LEGACY_ROLLOUT_OP_ID, { iso, source: "first-boot" });
+    pdfLegacyRolloutAtIso = iso;
+  });
+  if (!pdfLegacyRolloutAtIso) {
+    pdfLegacyRolloutAtIso = envIso || nowIso();
+  }
+  console.log(`PDF legacy link grace anchors to rollout ${pdfLegacyRolloutAtIso}`);
+}
+
 async function initializeRuntime() {
   await redisReady;
   await databaseService.ping();
+  await resolvePdfLegacyRolloutAt();
   if (pdfStorageMode === "s3") {
     console.log(`S3 PDF storage enabled (${s3Bucket}/${s3Prefix || "."})`);
   }
@@ -1647,10 +2071,22 @@ async function initializeRuntime() {
     }, 5000).unref();
     console.log(`Automatic signer reminders enabled (${signerReminderAfterHours}h threshold)`);
   }
+  if (completionSweepEnabled()) {
+    const intervalMs = Math.max(200, Number(process.env.COMPLETION_OUTBOX_SWEEP_INTERVAL_MS || 15000));
+    const timer = setInterval(() => {
+      sweepFlaggedCompletionOutbox().catch((error) => console.error("Completion outbox sweep failed:", error.message || error));
+    }, intervalMs);
+    timer.unref();
+    setTimeout(() => {
+      sweepFlaggedCompletionOutbox().catch((error) => console.error("Initial completion outbox sweep failed:", error.message || error));
+    }, 250).unref();
+    console.log(`Completion outbox sweep enabled (${intervalMs}ms)`);
+  }
 }
 
 async function sendEmail({ subject, html, text, to, attachments = [], headers = {} }) {
-  const recipientList = Array.isArray(to) ? uniq(to.filter(Boolean)) : [];
+  const rawRecipients = Array.isArray(to) ? to : (to ? [to] : []);
+  const recipientList = uniq(rawRecipients.map((row) => String(row || "").trim()).filter(Boolean));
   if (!recipientList.length) {
     return { ok: false, skipped: true, reason: "no_recipients" };
   }
@@ -1725,15 +2161,36 @@ async function sendEmail({ subject, html, text, to, attachments = [], headers = 
 }
 
 function verificationEmailHtml({ displayName, verifyUrl, expiresAt }) {
+  // Keep the href on a single short attribute and also print the URL on its own line so
+  // quoted-printable soft wraps and naive .eml scrapers are less likely to corrupt the token.
   return `<div style="font-family:Arial,sans-serif;line-height:1.55;color:#111">
     <h2 style="margin:0 0 10px">Verify your Split Sheet Studio account</h2>
     <p style="margin:0 0 12px">Hi ${escapeHtml(displayName || "there")},</p>
     <p style="margin:0 0 12px">Confirm this email address so you can recover your password and keep your account secure.</p>
-    <p style="margin:0 0 14px"><a href="${verifyUrl}">Verify your email</a></p>
+    <p style="margin:0 0 14px"><a href="${escapeHtml(verifyUrl)}">Verify your email</a></p>
+    <p style="margin:0 0 12px;word-break:break-all">If the button does not work, open this exact link:<br>${escapeHtml(verifyUrl)}</p>
     <p style="margin:0 0 12px">This link expires on ${new Date(expiresAt).toUTCString()}.</p>
     <hr style="border:none;border-top:1px solid #ddd;margin:14px 0" />
     <p style="margin:0">Split Sheet Studio<br/>Account verification</p>
   </div>`;
+}
+function plainTextName(value) {
+  return String(value || "")
+    .replace(/<[^>]*>/g, "")
+    .replace(/[<>&"]/g, "")
+    .trim() || "there";
+}
+function verificationEmailText({ displayName, verifyUrl, expiresAt }) {
+  return [
+    `Hi ${plainTextName(displayName)},`,
+    "",
+    "Confirm your Split Sheet Studio email address with this link:",
+    verifyUrl,
+    "",
+    `This link expires on ${new Date(expiresAt).toUTCString()}.`,
+    "",
+    "Split Sheet Studio"
+  ].join("\n");
 }
 
 function passwordResetEmailHtml({ displayName, resetUrl, expiresAt }) {
@@ -1753,11 +2210,17 @@ async function sendVerificationEmail({ user, token, expiresAt, next = '/account'
   if (!user?.email || !token || !expiresAt) {
     return { ok: false, skipped: true, reason: "missing_verification_payload" };
   }
-  const verifyUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&next=${encodeURIComponent(safeRedirectPath(next))}`;
+  const safeNext = safeRedirectPath(next);
+  const verifyUrl = `${baseUrl}/verify-email?token=${encodeURIComponent(token)}&next=${encodeURIComponent(safeNext)}`;
   const emailResult = await sendEmail({
     to: [user.email],
     subject: "Verify your Split Sheet Studio account",
     html: verificationEmailHtml({
+      displayName: user.displayName,
+      verifyUrl,
+      expiresAt
+    }),
+    text: verificationEmailText({
       displayName: user.displayName,
       verifyUrl,
       expiresAt
@@ -1878,10 +2341,6 @@ function escapeXml(value) {
     .replace(/'/g, "&apos;");
 }
 
-function csvCell(value) {
-  return `"${String(value ?? "").replace(/"/g, '""')}"`;
-}
-
 function publicNavModel() {
   return {
     appUrl: baseUrl,
@@ -1908,6 +2367,25 @@ function approvedCollaboratorsEnabled(user = {}) {
 
 function studioBrandingEnabled(user = {}) {
   return planForUser(user).key === "studio_pro";
+}
+
+function mlcBulkExportEnabled(user = {}) {
+  return mlcBulkExportEnabledForPlan(planForUser(user).key);
+}
+
+function canViewRegistrationSummary(doc, user) {
+  if (!doc || doc.type !== "split-sheet") return false;
+  if (String(doc.status || "").toLowerCase() !== "completed" && !(String(doc.status || "").toLowerCase() === "archived" && doc.payload?.supersededAt)) {
+    return false;
+  }
+  if (String(doc.payload?.rightsScope || "") === "master") return false;
+  return canAccessSplitSheet(doc, user) || canReadSharedSplitSheet(doc, user);
+}
+
+function csvResponse(res, filename, matrix) {
+  res.setHeader("Content-Type", "text/csv; charset=utf-8");
+  res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  return res.send(matrix.map((row) => row.map(csvCell).join(",")).join("\n"));
 }
 
 async function approvedCollaboratorViewModel(user) {
@@ -2279,10 +2757,185 @@ function revisionUrlFor(doc) {
   return `${baseUrl}/split-sheet/revise/${doc.id}/${token}`;
 }
 
+function revisionIsAbandonedOrExpired(revision) {
+  if (!revision || revision.type !== "split-sheet") return true;
+  const status = String(revision.status || "").toLowerCase();
+  if (status === "archived" || status === "deleted") return true;
+  if (revision.payload?.revisionAbandonedAt) return true;
+  if (revision.payload?.revisionExpiresAt && isPast(revision.payload.revisionExpiresAt)) return true;
+  return false;
+}
+
+function retireStaleRevisionDocument(revision, { reason = "expired" } = {}) {
+  if (!revision || revision.type !== "split-sheet") return revision;
+  const status = String(revision.status || "").toLowerCase();
+  if (status === "archived" || status === "deleted" || status === "completed") return revision;
+  revision.payload = revision.payload || {};
+  const previousStatus = revision.status;
+  revision.status = "archived";
+  revision.payload.revisionAbandonedAt = revision.payload.revisionAbandonedAt || nowIso();
+  revision.payload.archivedAt = revision.payload.archivedAt || nowIso();
+  revision.payload.archivedFromStatus = revision.payload.archivedFromStatus || previousStatus;
+  revision.payload.revisionAuthorityNote = reason === "replaced"
+    ? "This revision expired or was replaced by a newer revision. Signers should use the current revision invite or QR links only."
+    : "This revision has expired and can no longer be signed. Ask the owner to create a fresh revision if ownership still needs to change.";
+  for (const contributor of revision.payload.contributors || []) {
+    contributor.signerToken = nanoid(22);
+    contributor.signerTokenExpiresAt = nowIso();
+  }
+  if (revision.payload.sessionSignToken) {
+    revision.payload.sessionSignToken = nanoid(28);
+    revision.payload.sessionSignTokenExpiresAt = nowIso();
+  }
+  revokePdfAccessLinks(revision);
+  appendAuditEvent(revision, { type: "revision-retired", reason });
+  revision.updatedAt = nowIso();
+  return revision;
+}
+
+async function clearActiveRevisionPointer(doc, revisionId) {
+  if (!doc || doc.type !== "split-sheet") return null;
+  doc.payload = doc.payload || {};
+  if (String(doc.payload.activeRevisionId || "") !== String(revisionId || "")) return null;
+  const expectedUpdatedAt = doc.updatedAt;
+  doc.payload.activeRevisionId = null;
+  if (String(doc.status || "").toLowerCase() === "completed") {
+    doc.payload.revisionAuthorityNote = "This completed agreement is the authoritative signed record.";
+  }
+  appendAuditEvent(doc, { type: "active-revision-cleared", revisionId });
+  doc.updatedAt = nowIso();
+  const saved = await saveSubmissionIfUnchanged(doc, expectedUpdatedAt);
+  return saved || (await loadSubmission(doc.id));
+}
+
+const firedArchiveInjectPoints = new Set();
+function testInjectArchiveFailure(point) {
+  if (String(process.env.NODE_ENV || "") !== "test") return;
+  const requested = String(process.env.TEST_INJECT_ARCHIVE_FAILURE || "").trim();
+  if (!requested) return;
+  const aliases = {
+    "before-archive-first": ["before-archive-first", "before-archive-loop"],
+    "before-archive-loop": ["before-archive-first", "before-archive-loop"],
+    "mid-chain": ["mid-chain"],
+    "after-save-predecessor": ["after-save-predecessor"],
+    "after-archive-before-email": ["after-archive-before-email", "before-completion-email"],
+    "before-completion-email": ["after-archive-before-email", "before-completion-email"]
+  };
+  const accepted = aliases[point] || [point];
+  if (!accepted.includes(requested) && requested !== point) return;
+  // One-shot so a retry in the same process can converge after the injected failure.
+  if (firedArchiveInjectPoints.has(requested)) return;
+  firedArchiveInjectPoints.add(requested);
+  const injected = new Error(`Injected archive failure at ${requested}`);
+  injected.statusCode = 500;
+  injected.code = "INJECTED_ARCHIVE_FAILURE";
+  injected.injectPoint = requested;
+  throw injected;
+}
+
+async function archiveSupersededSourceIfRevisionComplete(doc) {
+  if (!doc || String(doc.status || "").toLowerCase() !== "completed") return [];
+  const startId = String(doc.payload?.revisionOfId || "").trim();
+  if (!startId) return [];
+  testInjectArchiveFailure("before-archive-first");
+
+  const run = async (store) => {
+    const archived = [];
+    const seen = new Set();
+    let currentId = startId;
+    let processed = 0;
+    while (currentId && !seen.has(currentId)) {
+      seen.add(currentId);
+      testInjectArchiveFailure("before-load-predecessor");
+      const previous = await store.getSubmission(currentId);
+      if (!previous || previous.type !== "split-sheet") break;
+      previous.payload = previous.payload || {};
+      const activeId = String(previous.payload.activeRevisionId || "").trim();
+      if (activeId && activeId !== doc.id) {
+        const active = await store.getSubmission(activeId);
+        const activeStatus = String(active?.status || "").toLowerCase();
+        if (active && !revisionIsAbandonedOrExpired(active) && activeStatus !== "completed" && activeStatus !== "archived") {
+          break;
+        }
+      }
+      previous.payload.activeRevisionId = null;
+      if (String(previous.status || "").toLowerCase() !== "archived") {
+        testInjectArchiveFailure("before-mark-archived");
+        const previousStatus = previous.status;
+        previous.status = "archived";
+        previous.payload.archivedAt = nowIso();
+        previous.payload.archivedFromStatus = previous.payload.archivedFromStatus || previousStatus;
+        previous.payload.supersededAt = previous.payload.supersededAt || nowIso();
+        previous.payload.revisionAuthorityNote =
+          "This agreement was superseded by a completed revision. The newer completed agreement is the authoritative record. Prior emailed PDF tokens are revoked; vault owners can download a historical copy with a fresh link.";
+        testInjectArchiveFailure("before-revoke-links");
+        revokePdfAccessLinks(previous);
+        appendAuditEvent(previous, {
+          type: "archived-by-completed-revision",
+          revisionId: doc.id
+        });
+        archived.push(previous);
+      } else if (!previous.payload.pdfAccessRevokedAt) {
+        // Converge: already archived but links not yet revoked from a prior interruption.
+        revokePdfAccessLinks(previous);
+      }
+      previous.updatedAt = nowIso();
+      testInjectArchiveFailure("before-save-predecessor");
+      await store.saveSubmission(previous);
+      processed += 1;
+      const nextId = String(previous.payload?.revisionOfId || "").trim();
+      if (processed === 1 && nextId) testInjectArchiveFailure("mid-chain");
+      testInjectArchiveFailure("after-save-predecessor");
+      currentId = nextId;
+    }
+    return archived;
+  };
+
+  if (typeof submissionStore.runInTransaction === "function") {
+    return submissionStore.runInTransaction((tx) => run(tx));
+  }
+  return run({
+    getSubmission: loadSubmission,
+    saveSubmission: saveSubmissionRow
+  });
+}
+
+/**
+ * Idempotent convergence helper: if a completed revision still has unarchived
+ * predecessors (interrupted completion), finish archival + link revocation.
+ * Safe to call on load/retry; does not resend completion email.
+ */
+function hasCompletionOutboxFlag(doc) {
+  return Boolean(doc?.payload?.completionOutbox && typeof doc.payload.completionOutbox === "object");
+}
+
+async function reconcileRevisionArchival(doc) {
+  if (!doc || doc.type !== "split-sheet") return doc;
+  if (String(doc.status || "").toLowerCase() !== "completed") return doc;
+  if (!String(doc.payload?.revisionOfId || "").trim()) return doc;
+  // Historical completed revisions from before this release have no outbox flag.
+  // Access-time and packet recovery must not archive those ancestors.
+  if (!hasCompletionOutboxFlag(doc)) return doc;
+  try {
+    await archiveSupersededSourceIfRevisionComplete(doc);
+  } catch (error) {
+    if (error?.code === "INJECTED_ARCHIVE_FAILURE") throw error;
+    console.error(JSON.stringify({
+      event: "revision_archive_reconcile_failed",
+      docId: doc.id,
+      code: error.code || "exception",
+      message: error.message || String(error)
+    }));
+  }
+  return doc;
+}
+
 async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Completed", subjectPrefix = "Completed Split Sheet", auditType = "completion-email-sent" } = {}) {
   if (!doc || doc.type !== "split-sheet") {
     throw new Error("A split-sheet document is required to send the completed packet.");
   }
+  // Always converge predecessor archival/link revocation first (idempotent).
+  await reconcileRevisionArchival(doc);
   ensureRevisionToken(doc);
   const contributors = doc.payload?.contributors || [];
   const recipients = uniq([
@@ -2290,8 +2943,27 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
     ...(doc.payload?.recipientEmails || [])
   ]);
   const finalPdf = splitPdfPath(doc.id);
-  const { auditChecksum } = await generateFinalSplitPdf(doc);
-  doc.payload.auditChecksum = auditChecksum;
+  // Never rewrite an already issued final PDF just because completion is retried.
+  const alreadyIssued = Boolean(String(doc.payload.auditChecksum || "").trim()) && fs.existsSync(finalPdf);
+  if (!alreadyIssued) {
+    const { auditChecksum } = await generateFinalSplitPdf(doc);
+    if (!doc.payload.auditChecksum) doc.payload.auditChecksum = auditChecksum;
+  }
+
+  // Retries must not duplicate a successful completion email.
+  const prior = doc.payload.completionEmailDelivery;
+  if (auditType === "completion-email-sent" && prior?.ok) {
+    await saveSubmissionRow(doc);
+    await reconcileRevisionArchival(doc);
+    if (doc.payload?.completionOutbox && !(await predecessorsNeedArchival(doc))) {
+      await markCompletionOutboxProgress(doc, { done: true });
+    }
+    return { emailResult: prior, recipients, skippedDuplicate: true };
+  }
+
+  if (String(doc.payload?.revisionOfId || "").trim()) {
+    testInjectArchiveFailure("after-archive-before-email");
+  }
   const emailResult = await sendEmail({
     subject: `${subjectPrefix} - ${doc.payload.songTitle} (v${doc.payload.version})`,
     to: recipients,
@@ -2313,7 +2985,154 @@ async function sendCompletedSplitSheetPacket(doc, { title = "Split Sheet Complet
   appendAuditEvent(doc, { type: auditType, deliveryStatus: emailResult.ok ? "sent" : "failed" });
   doc.updatedAt = nowIso();
   await saveSubmissionRow(doc);
+  await reconcileRevisionArchival(doc);
   return { emailResult, recipients };
+}
+
+const COMPLETION_OUTBOX_MAX_ATTEMPTS = Math.max(1, Number(process.env.COMPLETION_OUTBOX_MAX_ATTEMPTS || 8));
+const completionOutboxLocks = new Map();
+
+function completionSweepEnabled() {
+  const raw = String(process.env.COMPLETION_OUTBOX_SWEEP || "").trim().toLowerCase();
+  if (raw === "true" || raw === "1") return true;
+  if (raw === "false" || raw === "0") return false;
+  return String(process.env.NODE_ENV || "") !== "test";
+}
+
+function flagCompletionOutbox(doc) {
+  if (!doc || doc.type !== "split-sheet") return doc;
+  doc.payload = doc.payload || {};
+  const prior = doc.payload.completionOutbox && typeof doc.payload.completionOutbox === "object"
+    ? doc.payload.completionOutbox
+    : {};
+  doc.payload.completionOutbox = {
+    flaggedAt: prior.flaggedAt || nowIso(),
+    attempts: Number(prior.attempts || 0),
+    done: prior.done === true
+  };
+  return doc;
+}
+
+async function withCompletionOutboxLock(docId, work) {
+  const key = String(docId || "");
+  const previous = completionOutboxLocks.get(key) || Promise.resolve();
+  let release;
+  const current = new Promise((resolve) => {
+    release = resolve;
+  });
+  completionOutboxLocks.set(key, previous.then(() => current, () => current));
+  await previous.catch(() => {});
+  try {
+    return await work();
+  } finally {
+    release();
+    if (completionOutboxLocks.get(key) === current) completionOutboxLocks.delete(key);
+  }
+}
+
+async function predecessorsNeedArchival(doc) {
+  const startId = String(doc?.payload?.revisionOfId || "").trim();
+  if (!startId) return false;
+  let currentId = startId;
+  const seen = new Set();
+  while (currentId && !seen.has(currentId)) {
+    seen.add(currentId);
+    const previous = await loadSubmission(currentId);
+    if (!previous || previous.type !== "split-sheet") break;
+    if (String(previous.status || "").toLowerCase() !== "archived") return true;
+    if (!previous.payload?.pdfAccessRevokedAt) return true;
+    currentId = String(previous.payload?.revisionOfId || "").trim();
+  }
+  return false;
+}
+
+async function markCompletionOutboxProgress(doc, { done = false, incrementAttempt = false } = {}) {
+  const latest = await loadSubmission(doc.id);
+  if (!latest) return doc;
+  latest.payload = latest.payload || {};
+  if (!latest.payload.completionOutbox) return latest;
+  if (incrementAttempt) {
+    latest.payload.completionOutbox.attempts = Number(latest.payload.completionOutbox.attempts || 0) + 1;
+  }
+  if (done) latest.payload.completionOutbox.done = true;
+  latest.updatedAt = nowIso();
+  await saveSubmissionRow(latest);
+  return latest;
+}
+
+async function recoverInterruptedRevisionCompletion(doc, emailMeta = {}) {
+  if (!doc || doc.type !== "split-sheet") return { doc, emailResult: null };
+  if (String(doc.status || "").toLowerCase() !== "completed") {
+    return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
+  }
+  // Only completions flagged by this release may archive ancestors or resend mail.
+  if (!hasCompletionOutboxFlag(doc)) {
+    return { doc, emailResult: doc.payload?.completionEmailDelivery || null };
+  }
+  return withCompletionOutboxLock(doc.id, async () => {
+    const current = await loadSubmission(doc.id) || doc;
+    if (!hasCompletionOutboxFlag(current)) {
+      return { doc: current, emailResult: current.payload?.completionEmailDelivery || null };
+    }
+    await reconcileRevisionArchival(current);
+    let latest = await loadSubmission(current.id) || current;
+    let emailResult = latest.payload?.completionEmailDelivery || null;
+    if (!emailResult?.ok) {
+      ({ emailResult } = await sendCompletedSplitSheetPacket(latest, {
+        title: emailMeta.title || "Split Sheet Completed",
+        subjectPrefix: emailMeta.subjectPrefix || "Completed Split Sheet"
+      }));
+      latest = await loadSubmission(latest.id) || latest;
+    }
+    const needsArchive = await predecessorsNeedArchival(latest);
+    if (latest.payload?.completionOutbox && emailResult?.ok && !needsArchive) {
+      latest = await markCompletionOutboxProgress(latest, { done: true });
+    }
+    return { doc: latest, emailResult };
+  });
+}
+
+let completionSweepRunning = false;
+async function sweepFlaggedCompletionOutbox() {
+  if (!completionSweepEnabled() || completionSweepRunning) return { swept: 0 };
+  completionSweepRunning = true;
+  let swept = 0;
+  try {
+    const docs = await submissionStore.listSubmissions({ type: "split-sheet" });
+    for (const doc of docs) {
+      const outbox = doc?.payload?.completionOutbox;
+      if (!outbox || outbox.done === true) continue;
+      if (String(doc.status || "").toLowerCase() !== "completed") continue;
+      if (Number(outbox.attempts || 0) >= COMPLETION_OUTBOX_MAX_ATTEMPTS) continue;
+      try {
+        await markCompletionOutboxProgress(doc, { incrementAttempt: true });
+        await recoverInterruptedRevisionCompletion(doc);
+        swept += 1;
+      } catch (error) {
+        if (error?.code !== "INJECTED_ARCHIVE_FAILURE") {
+          console.error(JSON.stringify({
+            event: "completion_outbox_sweep_failed",
+            docId: doc.id,
+            code: error.code || "exception",
+            message: error.message || String(error)
+          }));
+        }
+      }
+    }
+  } finally {
+    completionSweepRunning = false;
+  }
+  return { swept };
+}
+
+async function reconcileCompletedSuccessorForPredecessor(doc) {
+  const successorId = String(doc?.payload?.activeRevisionId || "").trim();
+  if (!successorId) return doc;
+  const successor = await loadSubmission(successorId);
+  if (!successor || String(successor.status || "").toLowerCase() !== "completed") return doc;
+  if (!successor.payload?.completionOutbox) return doc;
+  await recoverInterruptedRevisionCompletion(successor);
+  return (await loadSubmission(doc.id)) || doc;
 }
 
 function refreshSignerToken(contributor) {
@@ -2322,6 +3141,12 @@ function refreshSignerToken(contributor) {
 }
 
 async function sendSplitInvite(doc, contributor, { reminder = false, renew = false } = {}) {
+  if (contributor.signedAt) {
+    return { ok: true, skipped: true, reason: "already_signed" };
+  }
+  if (!contributor.email) {
+    return { ok: false, skipped: true, reason: "missing_email" };
+  }
   if (renew || !contributor.signerToken || !contributor.signerTokenExpiresAt || isPast(contributor.signerTokenExpiresAt)) {
     refreshSignerToken(contributor);
   }
@@ -2330,7 +3155,7 @@ async function sendSplitInvite(doc, contributor, { reminder = false, renew = fal
   const result = await sendEmail({
     subject: `${reminder ? "Reminder" : "Action required"}: Review and sign ${doc.payload.songTitle}`,
     to: [contributor.email],
-    html: `<div style="font-family:Arial,sans-serif;line-height:1.55;color:#111"><h2>${reminder ? "Signature reminder" : "Your split sheet is ready for review"}</h2><p>Song: <b>${escapeHtml(doc.payload.songTitle)}</b></p><p>Contributor: <b>${escapeHtml(contributor.legalName || contributor.email)}</b></p>${splitHtml}<p style="margin:18px 0;"><a href="${link}" style="display:inline-block;background:#b8860b;color:#111;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold;">Review and sign split sheet</a></p><p>Create a free Split Sheet Studio account using this invitation email, or sign in to your existing account. Review the split, add your details, and sign from your phone or computer. Your signed sheet is saved in your account, and the completed packet will be available in every signer's vault. No payment is required.</p><p><b>Secure link expires:</b> ${escapeHtml(formatIsoLabel(contributor.signerTokenExpiresAt))}</p><p>Submission ID: ${escapeHtml(doc.id)}</p></div>`
+    html: `<div style="font-family:Arial,sans-serif;line-height:1.55;color:#111"><h2>${reminder ? "Signature reminder" : "Your split sheet is ready for review"}</h2><p>Song: <b>${escapeHtml(doc.payload.songTitle)}</b></p><p>Contributor: <b>${escapeHtml(contributor.legalName || contributor.email)}</b></p>${splitHtml}<p style="margin:18px 0;"><a href="${link}" style="display:inline-block;background:#b8860b;color:#111;padding:12px 18px;border-radius:8px;text-decoration:none;font-weight:bold;">Review and sign split sheet</a></p><p>No account is required to review and sign. Open the secure link, confirm the splits, add your details, and sign from your phone or computer. You can create a free account afterward if you want the completed sheet saved in a vault.</p><p><b>Secure link expires:</b> ${escapeHtml(formatIsoLabel(contributor.signerTokenExpiresAt))}</p><p>Submission ID: ${escapeHtml(doc.id)}</p></div>`
   });
   contributor.inviteEmailStatus = result.ok ? "sent" : "failed";
   contributor.inviteEmailReason = result.reason || null;
@@ -2475,9 +3300,17 @@ function isSigningInvitePath(pathname) {
 }
 
 async function establishWebSession(req, user) {
+  // Preserve campaign attribution, post-auth destinations, and queued GA events across regeneration.
+  // Events live on session.gaEvents (see queueGaEvent / consumeGaEvents) — not queuedGaEvents.
+  const preservedAttribution = req.session?.attribution || null;
+  const preservedSignupNext = req.session?.signupNext || null;
+  const preservedGaEvents = Array.isArray(req.session?.gaEvents) ? req.session.gaEvents : [];
   await new Promise((resolve, reject) => req.session.regenerate((error) => error ? reject(error) : resolve()));
   req.session.userId = user.id;
   req.session.passwordChangedAt = user.passwordChangedAt || null;
+  if (preservedAttribution) req.session.attribution = preservedAttribution;
+  if (preservedSignupNext) req.session.signupNext = preservedSignupNext;
+  if (preservedGaEvents.length) req.session.gaEvents = preservedGaEvents.slice(-10);
 }
 
 function oauthRedirectUri(providerKey) {
@@ -2604,34 +3437,21 @@ function canReadSharedSplitSheet(doc, user) {
 }
 
 function requireSignerAccount(req, res, signer) {
+  // Remote invite links are capability-based: possession of the unguessable, expiring
+  // signer token is enough to review and sign. Account creation remains optional afterward.
   res.setHeader("Cache-Control", "no-store");
-  if (!req.webUser) {
-    res.redirect(`/signup?next=${encodeURIComponent(req.originalUrl)}`);
-    return true;
-  }
-  const signedInEmail = String(req.webUser.email).trim().toLowerCase();
-  const invitedEmail = String(signer.email).trim().toLowerCase();
-  if (signedInEmail !== invitedEmail) {
-    res.status(403).render("auth-message", {
-      title: "Use your invited account",
-      message: `Sign in with a verified account for ${signer.email} to complete this split sheet.`,
-      details: "This keeps your signature and saved split sheet connected to the correct account. Sign out of your current account first if needed.",
-      actionHref: `/login?next=${encodeURIComponent(req.originalUrl)}`,
-      actionLabel: "Sign in with invited email",
-      debugLink: null
-    });
-    return true;
-  }
-  if (!req.webUser.emailVerifiedAt) {
-    res.status(403).render("auth-message", {
-      title: "Verify your email to sign",
-      message: `Confirm ${signer.email} before signing this split sheet.`,
-      details: "We already sent a verification link. After you verify, you will return here to finish signing. Creating sheets on the free plan does not require verification first.",
-      actionHref: req.originalUrl,
-      actionLabel: "I verified — continue signing",
-      debugLink: null
-    });
-    return true;
+  void req;
+  void res;
+  void signer;
+  return null;
+}
+
+function optionalSignerAccountId(req, signer) {
+  if (!req.webUser?.id) return null;
+  const signedInEmail = String(req.webUser.email || "").trim().toLowerCase();
+  const invitedEmail = String(signer.email || "").trim().toLowerCase();
+  if (signedInEmail && invitedEmail && signedInEmail === invitedEmail) {
+    return req.webUser.id;
   }
   return null;
 }
@@ -2695,8 +3515,9 @@ async function createSplitSheetSubmission(input, req) {
     if (!canAccessSplitSheet(revisionSource, req.apiUser)) {
       throw new ApiAuthError("You do not have access to revise this split sheet.", 403);
     }
-    if (revisionSource.status !== "completed") {
-      throw new ApiAuthError("Only completed split sheets can be revised.", 409);
+    const revisionStatus = String(revisionSource.status || "").toLowerCase();
+    if (revisionStatus !== "completed" && revisionStatus !== "pending-signatures") {
+      throw new ApiAuthError("Only pending or completed split sheets can be revised.", 409);
     }
   }
 
@@ -2710,9 +3531,14 @@ async function createSplitSheetSubmission(input, req) {
     payload = ensureSessionQrOnPayload(payload);
   }
   payload.revisionToken = nanoid(22);
+  stripClientLegacyBindingMarkers(payload);
+  stampAgreementBinding(payload);
+  const documentId = draft?.id || nanoid(10);
   if (revisionSource) {
     payload.revisionOfId = revisionSource.id;
     payload.revisionOfVersion = Number(revisionSource.payload.version || 1);
+    payload.revisionRootId = revisionSource.payload?.revisionRootId || revisionSource.payload?.revisionOfId || revisionSource.id;
+    payload.revisionExpiresAt = new Date(Date.now() + (REVISION_PENDING_TTL_DAYS * 24 * 60 * 60 * 1000)).toISOString();
     payload.supersedesPrevious = true;
     payload.auditTrail.push({
       type: "revision-created",
@@ -2721,23 +3547,173 @@ async function createSplitSheetSubmission(input, req) {
       revisionOfVersion: payload.revisionOfVersion
     });
   }
-  const documentId = draft?.id || nanoid(10);
   payload.usageChargedAt = await launchStore.reserve(req.apiUser,documentId,usage.window,usage.limit);
+  if (!collectByInvite) flagCompletionOutbox({ type: "split-sheet", payload });
   let saved;
   try {
-    saved = draft
-    ? await saveSubmissionRow({
-      ...draft,
-      status: collectByInvite ? "pending-signatures" : "completed",
-      updatedAt: nowIso(),
-      ip: requestIp(req),
-      userAgent: req.headers["user-agent"],
-      payload
-    })
-    : await submissionStore.createSubmission({id:documentId,type:'split-sheet',status:collectByInvite?'pending-signatures':'completed',
-      createdAt:nowIso(),updatedAt:nowIso(),ip:requestIp(req),userAgent:req.headers['user-agent'],
-      ownerUserId:req.apiUser.id,ownerEmail:req.apiUser.email,payload});
-  } catch(error) { await launchStore.release(documentId); throw error; }
+    if (revisionSource) {
+      const expectedSourceUpdatedAt = revisionSource.updatedAt;
+      saved = await submissionStore.runInTransaction(async (tx) => {
+        const latestPrevious = await tx.getSubmission(revisionSource.id);
+        if (!latestPrevious) {
+          const error = new Error("Original split sheet not found.");
+          error.statusCode = 404;
+          throw error;
+        }
+        if (String(latestPrevious.updatedAt || "") !== String(expectedSourceUpdatedAt || "")) {
+          const error = new Error("This split sheet changed while the revision was being created (another revision or a new signature). Reload and try again.");
+          error.statusCode = 409;
+          error.code = "REVISION_SOURCE_CHANGED";
+          throw error;
+        }
+        const activeId = String(latestPrevious.payload?.activeRevisionId || "").trim();
+        if (activeId && activeId !== documentId) {
+          const activeRevision = await tx.getSubmission(activeId);
+          if (activeRevision && !revisionIsAbandonedOrExpired(activeRevision)
+            && !["archived", "completed", "deleted"].includes(String(activeRevision.status || "").toLowerCase())) {
+            const error = new Error("Another revision of this agreement is already in progress. Finish or abandon that revision first.");
+            error.statusCode = 409;
+            error.code = "REVISION_IN_PROGRESS";
+            throw error;
+          }
+          // Expired/stale revisions stop blocking create, but must be retired so they cannot still be signed.
+          if (activeRevision && revisionIsAbandonedOrExpired(activeRevision)) {
+            retireStaleRevisionDocument(activeRevision, { reason: "replaced" });
+            await tx.saveSubmission(activeRevision);
+          }
+          latestPrevious.payload = latestPrevious.payload || {};
+          if (latestPrevious.payload.activeRevisionId === activeId) {
+            latestPrevious.payload.activeRevisionId = null;
+          }
+        }
+        const replacementStatus = collectByInvite ? "pending-signatures" : "completed";
+        const replacement = draft
+          ? await tx.saveSubmission({
+            ...draft,
+            status: replacementStatus,
+            updatedAt: nowIso(),
+            ip: requestIp(req),
+            userAgent: req.headers["user-agent"],
+            payload
+          })
+          : await tx.createSubmission({
+            id: documentId,
+            type: "split-sheet",
+            status: replacementStatus,
+            createdAt: nowIso(),
+            updatedAt: nowIso(),
+            ip: requestIp(req),
+            userAgent: req.headers["user-agent"],
+            ownerUserId: req.apiUser.id,
+            ownerEmail: req.apiUser.email,
+            payload
+          });
+
+        if (String(process.env.NODE_ENV || "") === "test"
+          && String(process.env.TEST_INJECT_REVISION_FAILURE || "") === "before-supersede") {
+          const injected = new Error("Injected revision storage failure");
+          injected.statusCode = 500;
+          injected.code = "INJECTED_REVISION_FAILURE";
+          throw injected;
+        }
+
+        const previousWasCompleted = String(latestPrevious.status || "").toLowerCase() === "completed";
+        latestPrevious.payload = latestPrevious.payload || {};
+        for (const contributor of latestPrevious.payload.contributors || []) {
+          contributor.signerToken = nanoid(22);
+          contributor.signerTokenExpiresAt = nowIso();
+        }
+        if (latestPrevious.payload.sessionSignToken) {
+          latestPrevious.payload.sessionSignToken = nanoid(28);
+          latestPrevious.payload.sessionSignTokenExpiresAt = nowIso();
+        }
+        // Keep emailed PDF access on the still-authoritative completed agreement.
+        if (!previousWasCompleted) {
+          revokePdfAccessLinks(latestPrevious);
+        }
+        latestPrevious.payload.activeRevisionId = replacement.id;
+        latestPrevious.payload.revisionAuthorityNote = previousWasCompleted
+          ? "A revision is in progress. This completed agreement remains the authoritative signed record until that revision is fully signed. Existing download links still work."
+          : "This pending agreement was archived by a revision. Signers should use the new revision invite or QR links only.";
+        appendAuditEvent(latestPrevious, {
+          type: "superseded-by-revision",
+          revisionId: replacement.id,
+          previousStatus: latestPrevious.status
+        });
+        if (!previousWasCompleted) {
+          latestPrevious.status = "archived";
+          latestPrevious.payload.supersededAt = nowIso();
+        }
+        latestPrevious.updatedAt = nowIso();
+        const savedPrevious = await tx.saveSubmissionIfUnchanged(latestPrevious, expectedSourceUpdatedAt);
+        if (!savedPrevious) {
+          const error = new Error("This split sheet changed while the revision was being created. Reload and try again.");
+          error.statusCode = 409;
+          error.code = "REVISION_SOURCE_CHANGED";
+          throw error;
+        }
+
+        // If we revised a pending revision of a completed root, point the root at this replacement.
+        const rootId = String(latestPrevious.payload?.revisionOfId || latestPrevious.payload?.revisionRootId || "").trim();
+        if (rootId && rootId !== latestPrevious.id) {
+          const root = await tx.getSubmission(rootId);
+          if (root && String(root.status || "").toLowerCase() === "completed") {
+            root.payload = root.payload || {};
+            if (!root.payload.activeRevisionId || root.payload.activeRevisionId === latestPrevious.id
+              || revisionIsAbandonedOrExpired(await tx.getSubmission(root.payload.activeRevisionId || ""))) {
+              root.payload.activeRevisionId = replacement.id;
+              root.payload.revisionAuthorityNote =
+                "A revision is in progress. This completed agreement remains the authoritative signed record until that revision is fully signed. Existing download links still work.";
+              root.updatedAt = nowIso();
+              await tx.saveSubmission(root);
+            }
+          }
+        }
+
+        if (replacementStatus === "completed") {
+          replacement.payload = replacement.payload || {};
+          stampAgreementBinding(replacement.payload);
+          replacement.payload.completedAt = replacement.payload.completedAt || nowIso();
+          replacement.payload.agreementTermsChecksum = agreementTermsChecksum(replacement.payload);
+          ensurePdfAccessToken(replacement);
+          flagCompletionOutbox(replacement);
+          await tx.saveSubmission(replacement);
+        }
+        return replacement;
+      });
+      if (String(saved.status || "").toLowerCase() === "completed") {
+        await archiveSupersededSourceIfRevisionComplete(saved);
+      }
+    } else {
+      saved = draft
+        ? await saveSubmissionRow({
+          ...draft,
+          status: collectByInvite ? "pending-signatures" : "completed",
+          updatedAt: nowIso(),
+          ip: requestIp(req),
+          userAgent: req.headers["user-agent"],
+          payload
+        })
+        : await submissionStore.createSubmission({
+          id: documentId,
+          type: "split-sheet",
+          status: collectByInvite ? "pending-signatures" : "completed",
+          createdAt: nowIso(),
+          updatedAt: nowIso(),
+          ip: requestIp(req),
+          userAgent: req.headers["user-agent"],
+          ownerUserId: req.apiUser.id,
+          ownerEmail: req.apiUser.email,
+          payload
+        });
+    }
+  } catch (error) {
+    await launchStore.release(documentId);
+    if (error?.statusCode) {
+      throw new ApiAuthError(error.message, error.statusCode);
+    }
+    throw error;
+  }
   await Promise.all(payload.contributors.map((contributor) => contactService.recordContact({
     email: contributor.email,
     displayName: contributor.legalName,
@@ -2755,14 +3731,30 @@ async function createSplitSheetSubmission(input, req) {
 
   if (collectByInvite) {
     const inviteResults = [];
-    for (const contributor of saved.payload.contributors) {
+    const pendingInvitees = saved.payload.contributors.filter((contributor) =>
+      !contributor.signedAt && contributor.signerToken && contributor.email
+    );
+    for (const contributor of pendingInvitees) {
       inviteResults.push(await sendSplitInvite(saved, contributor));
     }
-    const proposalEmailResult = await sendEmail({
-      subject: `Split Sheet Created - ${payload.songTitle} (v${payload.version})`,
-      to: recipients,
-      html: `<h2>Split Sheet Created</h2><p>ID: ${escapeHtml(saved.id)}</p><p>Song: ${escapeHtml(payload.songTitle)}</p><p>Rights covered: ${escapeHtml(rightsScopeLabel(payload.rightsScope))}</p><p>Version: ${payload.version}</p>${payload.revisionOfId ? `<p><b>Revision:</b> This is a revised request for submission ${escapeHtml(payload.revisionOfId)}. The previous completed PDF remains preserved until this version is fully signed.</p>` : ""}<p>Status: Pending signatures</p><p>Every contributor must review, agree, and sign before the final packet is generated.</p><p><a href="${pdfDownloadUrl(saved)}">Download Current PDF Summary</a></p><p>Studio QR sign link: <a href="${escapeHtml(sessionSignUrl(saved, baseUrl))}">${escapeHtml(sessionSignUrl(saved, baseUrl))}</a></p><p><b>Recipients:</b> ${recipients.map(escapeHtml).join(", ")}</p>`
-    });
+    // Avoid duplicate mail: pending invitees already receive the action-required invite.
+    // The creation notice goes to the owner, optional recipients, and already-signed parties.
+    const pendingEmails = new Set(pendingInvitees.map((contributor) => String(contributor.email || "").trim().toLowerCase()).filter(Boolean));
+    const creationRecipients = uniq([
+      req.apiUser?.email,
+      ...recipientEmails,
+      ...saved.payload.contributors
+        .filter((contributor) => contributor.signedAt && contributor.email)
+        .map((contributor) => contributor.email)
+    ].filter(Boolean)).filter((email) => !pendingEmails.has(String(email).trim().toLowerCase()));
+    let proposalEmailResult = { ok: true, skipped: true, reason: "no_creation_recipients" };
+    if (creationRecipients.length) {
+      proposalEmailResult = await sendEmail({
+        subject: `Split Sheet Created - ${payload.songTitle} (v${payload.version})`,
+        to: creationRecipients,
+        html: `<h2>Split Sheet Created</h2><p>ID: ${escapeHtml(saved.id)}</p><p>Song: ${escapeHtml(payload.songTitle)}</p><p>Rights covered: ${escapeHtml(rightsScopeLabel(payload.rightsScope))}</p><p>Version: ${payload.version}</p>${payload.revisionOfId ? `<p><b>Revision:</b> This is a revised request for submission ${escapeHtml(payload.revisionOfId)}. The previous completed PDF remains preserved until this version is fully signed.</p>` : ""}<p>Status: Pending signatures</p><p>Remote invitees received a secure review-and-sign link. In-studio signatures already collected stay on this document.</p><p><a href="${pdfDownloadUrl(saved)}">Download Current PDF Summary</a></p><p>Studio QR sign link: <a href="${escapeHtml(sessionSignUrl(saved, baseUrl))}">${escapeHtml(sessionSignUrl(saved, baseUrl))}</a></p><p><b>Notified:</b> ${creationRecipients.map(escapeHtml).join(", ")}</p>`
+      });
+    }
     saved.payload.proposalEmailDelivery = proposalEmailResult;
     appendAuditEvent(saved, { type: "proposal-email-sent", deliveryStatus: proposalEmailResult.ok ? "sent" : "failed" });
     await saveSubmissionRow(saved);
@@ -2775,12 +3767,20 @@ async function createSplitSheetSubmission(input, req) {
       proposalEmail: proposalEmailResult
     };
   } else {
-    const { auditChecksum } = await generateFinalSplitPdf(saved);
-    saved.payload.auditChecksum = auditChecksum;
+    assertAllSignaturesMatchAgreement(saved.payload);
+    stripClientLegacyBindingMarkers(saved.payload);
+    stampAgreementBinding(saved.payload);
+    saved.payload.agreementTermsChecksum = agreementTermsChecksum(saved.payload);
+    ensurePdfAccessToken(saved);
+    flagCompletionOutbox(saved);
     saved.updatedAt = nowIso();
     await saveSubmissionRow(saved);
+    // Archive superseded sources at completion time, before PDF/email side effects.
+    // Generate the final PDF once inside sendCompletedSplitSheetPacket so the printed
+    // record checksum matches the stored auditChecksum.
+    await archiveSupersededSourceIfRevisionComplete(saved);
     await saveApprovedCollaboratorsFromCompletedSplit(saved);
-    ({ emailResult } = await sendCompletedSplitSheetPacket(saved, {
+    ({ emailResult } = await recoverInterruptedRevisionCompletion(saved, {
       title: "Split Sheet Completed",
       subjectPrefix: "Split Sheet Complete"
     }));
@@ -2834,11 +3834,22 @@ const loginLimiter = createRateLimiter({
   limit: 10
 });
 
-const registerLimiter = createRateLimiter({
-  prefix: "auth-register",
+// Studio Wi-Fi NATs many devices behind one public IP (Cloudflare Tunnel + Caddy).
+// Combine a moderate per-IP budget with a tighter per-email budget so one studio
+// can onboard a room without letting a single mailbox or spoofed IP flood signups.
+const registerIpLimiter = createRateLimiter({
+  prefix: "auth-register-ip",
   windowMs: 60 * 60 * 1000,
-  limit: 5
+  limit: 30,
+  keyGenerator: (req) => `ip:${clientIpKey(req)}`
 });
+const registerEmailLimiter = createRateLimiter({
+  prefix: "auth-register-email",
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req) => `email:${String(req.body?.email || req.body?.Email || "").trim().toLowerCase() || "missing"}`
+});
+const registerLimiter = [registerIpLimiter, registerEmailLimiter];
 
 const contactCaptureLimiter = createRateLimiter({
   prefix: "contact-capture",
@@ -2850,6 +3861,12 @@ const forgotPasswordLimiter = createRateLimiter({
   prefix: "auth-forgot-password",
   windowMs: 60 * 60 * 1000,
   limit: 5
+});
+
+const authTokenLimiter = createRateLimiter({
+  prefix: "auth-token",
+  windowMs: 15 * 60 * 1000,
+  limit: 12
 });
 
 const resendVerificationLimiter = createRateLimiter({
@@ -2909,6 +3926,35 @@ const splitSheetPublicLimiter = createRateLimiter({
   limit: 60
 });
 
+const checkInViewLimiter = createRateLimiter({
+  prefix: "checkin-view",
+  windowMs: 15 * 60 * 1000,
+  limit: 60,
+  keyGenerator: (req) => `checkin:${String(req.params.id || "")}:${String(req.params.token || "")}:${clientIpKey(req)}`
+});
+const checkInSubmitLimiter = createRateLimiter({
+  prefix: "checkin-submit",
+  windowMs: 60 * 60 * 1000,
+  limit: 20,
+  keyGenerator: (req) => `checkin:${String(req.params.id || "")}:${String(req.params.token || "")}:${clientIpKey(req)}`
+});
+
+// Fresh-link recovery sends email; keep a tight per-email budget plus a
+// moderate per-IP budget so one mailbox cannot be flooded.
+const pdfRefreshIpLimiter = createRateLimiter({
+  prefix: "pdf-refresh-ip",
+  windowMs: 60 * 60 * 1000,
+  limit: 15,
+  keyGenerator: (req) => `ip:${clientIpKey(req)}`
+});
+const pdfRefreshEmailLimiter = createRateLimiter({
+  prefix: "pdf-refresh-email",
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  keyGenerator: (req) => `email:${String(req.body?.email || "").trim().toLowerCase() || "missing"}`
+});
+const pdfRefreshLimiter = [pdfRefreshIpLimiter, pdfRefreshEmailLimiter];
+
 const splitSheetSubmitLimiter = createRateLimiter({
   prefix: "split-sheet-submit",
   windowMs: 60 * 60 * 1000,
@@ -2934,6 +3980,7 @@ app.use(attachWebUser);
 app.use((req, res, next) => {
   res.locals.pdfDownloadPath = pdfDownloadPath;
   res.locals.pdfViewPath = pdfViewPath;
+  res.locals.humanizeSplitStatus = humanizeSplitStatus;
   res.locals.signupNext = defaultPostAuthPath(req.body?.next || req.query.next || req.session.signupNext, "/split-sheet");
   if(req.path === '/signup' && req.query.next) req.session.signupNext=res.locals.signupNext;
   next();
@@ -3506,20 +4553,34 @@ async function runtimeReadiness() {
   const requiredChecks = productionRuntime ? Object.values(checks) : [checks.database, checks.sessionStore];
   return { ok: requiredChecks.every(Boolean), checks };
 }
-app.get("/health", (req, res) => res.json({ ok: true, at: nowIso(), release: process.env.APP_RELEASE_ID || 'development' }));
+app.get("/health", (req, res) => res.json({
+  ok: true,
+  at: nowIso(),
+  release: appReleaseLabel,
+  commit: appBuildCommit || null,
+  releaseId: appReleaseId || null
+}));
 app.get("/ready", async (req, res) => {
   const readiness = await runtimeReadiness();
   return res.status(readiness.ok ? 200 : 503).json({
     ...readiness,
     at: nowIso(),
     version: pluginVersionLabel,
+    release: appReleaseLabel,
+    commit: appBuildCommit || null,
     dbProvider: databaseService.provider,
     requireEmailVerification,
     stripeEnabled,
     baseUrl
   });
 });
-app.get("/api/health", (req, res) => res.json({ ok: true, at: nowIso(), api: "v1" }));
+app.get("/api/health", (req, res) => res.json({
+  ok: true,
+  at: nowIso(),
+  api: "v1",
+  release: appReleaseLabel,
+  commit: appBuildCommit || null
+}));
 app.get("/api/plugin/update", publicPageLimiter, (req, res) => {
   const currentVersion = String(req.query.currentVersion || "").trim();
   const latestVersion = pluginLatestVersionLabel;
@@ -3652,7 +4713,7 @@ app.post("/api/auth/resend-verification", resendVerificationLimiter, async (req,
     return apiError(res, 500, "Unexpected server error while resending verification.");
   }
 });
-app.post("/api/auth/verify-email", async (req, res) => {
+app.post("/api/auth/verify-email", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.verifyEmailToken(req.body.token);
     await emailJourneyService.activate(result.user.id);
@@ -3693,7 +4754,7 @@ app.post("/api/auth/request-password-reset", forgotPasswordLimiter, async (req, 
     return apiError(res, 500, "Unexpected server error while requesting password reset.");
   }
 });
-app.post("/api/auth/reset-password", async (req, res) => {
+app.post("/api/auth/reset-password", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.resetPasswordWithToken({
       token: req.body.token,
@@ -3708,7 +4769,7 @@ app.post("/api/auth/reset-password", async (req, res) => {
     return apiError(res, 500, "Unexpected server error while resetting password.");
   }
 });
-app.post("/api/auth/refresh", async (req, res) => {
+app.post("/api/auth/refresh", authTokenLimiter, async (req, res) => {
   try {
     const result = await authService.refreshSession({
       refreshToken: req.body.refreshToken,
@@ -3967,7 +5028,9 @@ async function handleOAuthCallback(req, res) {
     if (!existing) await enrollSignupJourney(user, next);
     await establishWebSession(req, user);
     clearLoginFailures(req);
-    if (!existing) queueGaEvent(req, "sign_up", { method: providerKey });
+    if (!existing) queueAcquisitionSignUp(req, providerKey, next);
+    // Persist before redirect so the follow-up HTML response can emit queued GA events.
+    await saveSession(req);
     return res.redirect(next);
   } catch (error) {
     delete req.session.oauth;
@@ -3978,9 +5041,19 @@ async function handleOAuthCallback(req, res) {
 app.get("/auth/:provider/callback", publicPageLimiter, handleOAuthCallback);
 app.post("/auth/:provider/callback", publicPageLimiter, handleOAuthCallback);
 app.post("/logout", requireWebAuth, (req, res) => {
-  req.session.destroy(() => res.redirect("/login"));
+  res.setHeader("Clear-Site-Data", "\"cache\", \"storage\"");
+  req.session.destroy(() => res.redirect("/login?cleared=1"));
+});
+app.get("/account/claim-sheets", requireWebAuth, async (req, res) => {
+  const result = await claimSplitSheetsForUser(req.webUser);
+  return res.redirect(`/account?tab=vault&claimed=${encodeURIComponent(String(result.claimed || 0))}`);
 });
 app.get("/account", requireWebAuth, async (req, res) => {
+  if (String(req.query.claim || "") === "1" || String(req.query.tab || "") === "vault") {
+    await claimSplitSheetsForUser(req.webUser).catch((error) => {
+      console.error("Vault claim failed:", error.message || error);
+    });
+  }
   if (req.query.billing === "success" && stripeClient && req.query.session_id) {
     try {
       const checkout = await stripeClient.checkout.sessions.retrieve(String(req.query.session_id));
@@ -3991,6 +5064,23 @@ app.get("/account", requireWebAuth, async (req, res) => {
   }
   const usage = await usageSummaryForUser(req.webUser);
   const splitSheets = await listUserSplitSheets(req.webUser);
+  for (const doc of splitSheets) {
+    if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.completionOutbox && doc.payload.completionOutbox.done !== true) {
+      await recoverInterruptedRevisionCompletion(doc).catch((error) => {
+        if (error?.code !== "INJECTED_ARCHIVE_FAILURE") {
+          console.error(JSON.stringify({ event: "vault_completion_reconcile_failed", docId: doc.id, message: error.message || String(error) }));
+        }
+      });
+    }
+    if (canAccessSplitSheet(doc, req.webUser) && (doc.status === "completed" || doc.status === "pending-signatures")) {
+      const had = Boolean(doc.payload?.revisionToken);
+      ensureRevisionToken(doc);
+      if (!had) {
+        doc.updatedAt = nowIso();
+        await saveSubmissionRow(doc).catch(() => {});
+      }
+    }
+  }
   const requestedTab = String(req.query.tab || "overview").toLowerCase();
   const approvedCollaborators = await approvedCollaboratorViewModel(req.webUser);
   const branding = await brandingViewModel(req.webUser);
@@ -4002,6 +5092,10 @@ app.get("/account", requireWebAuth, async (req, res) => {
     usage,
     splitSheets: accountTab === "vault" ? splitSheets : splitSheets.slice(0, 10),
     canManageSplitSheet: (doc) => canAccessSplitSheet(doc, req.webUser),
+    isLegacyUnverifiedSignature: isDisplayLegacyUnverifiedSignature,
+    revisionPathFor: (doc) => (doc?.payload?.revisionToken
+      ? `/split-sheet/revise/${encodeURIComponent(doc.id)}/${encodeURIComponent(doc.payload.revisionToken)}`
+      : null),
     planOptions: Object.values(PLAN_DEFINITIONS),
     paidPlanOptions: paidPlanOptions(),
     currentPlan: planForUser(req.webUser),
@@ -4017,17 +5111,75 @@ app.get("/account", requireWebAuth, async (req, res) => {
     branding,
     pricingUrl: "/pricing",
     splitSheetUrl: "/split-sheet",
+    checkInUrl: "/split-sheet/check-in",
     blogUrl: "/blog",
     latestPosts: latestBlogPosts(),
-    supportEmail
+    supportEmail,
+    mlcBulkExportEnabled: mlcBulkExportEnabled(req.webUser),
+    humanizeSplitStatus,
+    canViewRegistrationSummary: (doc) => canViewRegistrationSummary(doc, req.webUser)
   });
 });
+
+app.get("/account/split-sheets/:id/registration", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") {
+    return res.status(404).render("auth-message", {
+      title: "Split sheet not found",
+      message: "We could not find that split sheet.",
+      details: "",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canViewRegistrationSummary(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "Registration summary is only available for completed composition sheets you own or signed.",
+      details: "Master-only sheets are excluded from PRO registration summaries.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  const summary = buildRegistrationSummary(doc);
+  return res.render("registration-summary", { doc, summary, supportEmail });
+});
+
+app.get("/account/split-sheets/:id/registration.csv", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).send("Not found");
+  if (!canViewRegistrationSummary(doc, req.webUser)) return res.status(403).send("Forbidden");
+  return csvResponse(res, `registration-${doc.id}.csv`, registrationCsvMatrix(doc));
+});
+
+app.get("/account/exports/mlc-ready.csv", requireWebAuth, async (req, res) => {
+  if (!mlcBulkExportEnabled(req.webUser)) {
+    return res.redirect("/account?tab=plans&export=mlc");
+  }
+  const owned = (await listUserSplitSheets(req.webUser)).filter((doc) => canAccessSplitSheet(doc, req.webUser));
+  const filtered = filterCompletedOwnedSheets(owned, {
+    from: String(req.query.from || "").trim() || null,
+    to: String(req.query.to || "").trim() || null
+  });
+  const matrix = buildMlcReadyRows(filtered);
+  return csvResponse(res, "mlc-ready-export.csv", matrix);
+});
+
 app.get("/account/branding/logo", requireWebAuth, async (req, res) => {
   if (!studioBrandingEnabled(req.webUser)) return res.status(404).send("Not found");
   const logo = await brandingService.getLogoMeta(req.webUser);
   if (!logo) return res.status(404).send("Not found");
-  res.setHeader("Content-Type", logo.mimeType || "application/octet-stream");
+  const mimeType = String(logo.mimeType || "application/octet-stream").toLowerCase();
+  res.setHeader("Content-Type", mimeType);
   res.setHeader("Cache-Control", "private, max-age=300");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  if (mimeType === "image/svg+xml") {
+    res.setHeader("Content-Security-Policy", "sandbox");
+  }
   return res.sendFile(logo.path);
 });
 app.post("/account/branding/logo", requireWebAuth, async (req, res) => {
@@ -4058,6 +5210,107 @@ app.post("/account/branding/logo/delete", requireWebAuth, async (req, res) => {
   }
   await brandingService.clearStudioLogo(req.webUser);
   return res.redirect("/account?tab=branding&branding=removed");
+});
+app.post("/account/split-sheets/:id/abandon-revision", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") {
+    return res.status(404).render("auth-message", {
+      title: "Split sheet not found",
+      message: "We could not find that split sheet.",
+      details: "It may have already been deleted or moved.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canAccessSplitSheet(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "You do not have access to abandon a revision for this split sheet.",
+      details: "Sign in with the account that created the split sheet.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+
+  let source = doc;
+  let revision = null;
+  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.activeRevisionId) {
+    revision = await loadSubmission(doc.payload.activeRevisionId);
+  } else if (doc.payload?.revisionOfId) {
+    revision = doc;
+    source = await loadSubmission(doc.payload.revisionOfId) || doc;
+  } else {
+    return res.status(409).render("auth-message", {
+      title: "No revision to abandon",
+      message: "This split sheet does not have an in-progress revision.",
+      details: "Create a revision from the vault when ownership needs to change.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+
+  async function clearPointersForRevision(revisionId) {
+    await clearActiveRevisionPointer(source, revisionId);
+    const rootId = String(
+      revision?.payload?.revisionRootId
+      || source?.payload?.revisionRootId
+      || source?.payload?.revisionOfId
+      || ""
+    ).trim();
+    if (rootId && rootId !== source.id && rootId !== revisionId) {
+      const root = await loadSubmission(rootId);
+      if (root && String(root.status || "").toLowerCase() === "completed") {
+        await clearActiveRevisionPointer(root, revisionId);
+      }
+    }
+  }
+
+  if (!revision || revisionIsAbandonedOrExpired(revision)
+    || !["pending-signatures", "draft"].includes(String(revision.status || "").toLowerCase())) {
+    // Only clear the pointer when it still names this revision (never a different active one).
+    if (revision?.id) {
+      if (revisionIsAbandonedOrExpired(revision)
+        && !["archived", "deleted", "completed"].includes(String(revision.status || "").toLowerCase())) {
+        const expectedRevisionUpdatedAt = revision.updatedAt;
+        retireStaleRevisionDocument(revision, { reason: "expired" });
+        await saveSubmissionIfUnchanged(revision, expectedRevisionUpdatedAt);
+      }
+      await clearPointersForRevision(revision.id);
+    }
+    return res.redirect("/account?tab=vault&vault=revision-cleared");
+  }
+
+  const expectedRevisionUpdatedAt = revision.updatedAt;
+  revision.payload = revision.payload || {};
+  revision.status = "archived";
+  revision.payload.revisionAbandonedAt = nowIso();
+  revision.payload.archivedAt = nowIso();
+  revision.payload.archivedFromStatus = revision.payload.archivedFromStatus || "pending-signatures";
+  revision.payload.revisionAuthorityNote = "This revision was abandoned. The previous completed agreement remains authoritative.";
+  revokePdfAccessLinks(revision);
+  appendAuditEvent(revision, { type: "revision-abandoned", sourceId: source.id });
+  revision.updatedAt = nowIso();
+  const savedRevision = await saveSubmissionIfUnchanged(revision, expectedRevisionUpdatedAt);
+  if (!savedRevision) {
+    return res.status(409).render("auth-message", {
+      title: "Revision changed",
+      message: "This revision changed while it was being abandoned. Reload the vault and try again.",
+      details: "Another signature or revision update may have landed first.",
+      actionHref: "/account?tab=vault",
+      actionLabel: "Back to vault",
+      debugLink: null,
+      supportEmail
+    });
+  }
+
+  await clearPointersForRevision(revision.id);
+  return res.redirect("/account?tab=vault&vault=revision-abandoned");
 });
 app.post("/account/split-sheets/:id/archive", requireWebAuth, async (req, res) => {
   const doc = await loadSubmission(req.params.id);
@@ -4227,7 +5480,9 @@ app.post("/signup", registerLimiter, async (req, res) => {
     });
     await enrollSignupJourney(result.user, nextPath);
     await establishWebSession(req, result.user);
-    queueGaEvent(req, "sign_up", { method: "email" });
+    queueAcquisitionSignUp(req, "email", nextPath);
+    // Persist before redirect so Redis/memory stores commit gaEvents before the browser follows.
+    await saveSession(req);
     // Signing invites still require email ownership proof; other new users go straight to the tool.
     if (isSigningInvitePath(nextPath)) {
       return res.render("auth-message", {
@@ -4326,7 +5581,7 @@ app.get("/reset-password", publicPageLimiter, (req, res) => res.render("auth-res
   baseUrl,
   supportEmail
 }));
-app.post("/reset-password", async (req, res) => {
+app.post("/reset-password", authTokenLimiter, async (req, res) => {
   try {
     await authService.resetPasswordWithToken({
       token: req.body.token,
@@ -4359,9 +5614,9 @@ app.post("/reset-password", async (req, res) => {
     });
   }
 });
-app.get("/verify-email", publicPageLimiter, async (req, res) => {
+async function handleEmailVerification(req, res, rawToken) {
   try {
-    const token = String(req.query.token || "");
+    const token = String(rawToken || "").trim();
     const nextPath = defaultPostAuthPath(req.query.next || res.locals.signupNext, "/split-sheet");
     if (!token) {
       return res.status(400).render("auth-message", {
@@ -4375,6 +5630,9 @@ app.get("/verify-email", publicPageLimiter, async (req, res) => {
     }
     const result = await authService.verifyEmailToken(token);
     await emailJourneyService.activate(result.user.id);
+    await claimSplitSheetsForUser(result.user).catch((error) => {
+      console.error("Vault claim after verify failed:", error.message || error);
+    });
     await establishWebSession(req, result.user);
     return res.redirect(303, nextPath);
   } catch (error) {
@@ -4391,7 +5649,8 @@ app.get("/verify-email", publicPageLimiter, async (req, res) => {
       debugLink: null
     });
   }
-});
+}
+app.get("/verify-email", publicPageLimiter, (req, res) => handleEmailVerification(req, res, req.query.token));
 app.get("/api/split-sheets", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
   const statusFilter = String(req.query.status || "").trim().toLowerCase();
   let docs = await submissionStore.listSubmissions({
@@ -4408,12 +5667,23 @@ app.get("/api/split-sheets", requireApiAuth, authenticatedApiLimiter, async (req
   });
 });
 app.get("/api/split-sheets/:id", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
-  const doc = await loadSubmission(req.params.id);
+  let doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") {
     return apiError(res, 404, "Split sheet not found.");
   }
   if (!canAccessSplitSheet(doc, req.apiUser)) {
     return apiError(res, 403, "You do not have access to this split sheet.");
+  }
+  // Converge interrupted completion archival and missing completion email.
+  if (String(doc.status || "").toLowerCase() === "completed" && doc.payload?.revisionOfId && hasCompletionOutboxFlag(doc)) {
+    try {
+      ({ doc } = await recoverInterruptedRevisionCompletion(doc));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return apiError(res, 500, error.message);
+      }
+      throw error;
+    }
   }
   return res.json({
     ok: true,
@@ -4516,6 +5786,25 @@ app.get("/api/split-sheets/:id/status", requireApiAuth, authenticatedApiLimiter,
     splitSheet: splitSheetSummary(doc)
   });
 });
+app.get("/api/split-sheets/:id/check-in", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return apiError(res, 404, "Split sheet not found.");
+  if (!canAccessSplitSheet(doc, req.apiUser)) return apiError(res, 403, "You do not have access to this split sheet.");
+  if (!isCheckInDoc(doc) && String(doc.status || "") !== "pending-signatures") {
+    return apiError(res, 404, "Check-in session not found.");
+  }
+  const state = getCheckInState(doc);
+  return res.json({
+    ok: true,
+    status: doc.status,
+    open: checkInOpen(doc),
+    closed: Boolean(state.closedAt),
+    locked: Boolean(state.lockedAt) || String(doc.status || "") === "pending-signatures",
+    expiresAt: state.expiresAt,
+    roster: publicCheckInRoster(doc),
+    songTitle: doc.payload?.songTitle || ""
+  });
+});
 app.get("/api/split-sheets/:id/qr", requireApiAuth, authenticatedApiLimiter, async (req, res) => {
   const doc = await loadSubmission(req.params.id);
   if (!doc || doc.type !== "split-sheet") {
@@ -4562,6 +5851,261 @@ async function splitSheetRenderModel(req, overrides = {}) {
     ...overrides
   };
 }
+
+async function renderCheckInOwner(req, res, doc, { error = null, notice = null } = {}) {
+  const state = getCheckInState(doc);
+  const locked = Boolean(state.lockedAt) || String(doc.status || "").toLowerCase() === "pending-signatures";
+  const closed = Boolean(state.closedAt);
+  const checkInUrl = `${baseUrl}/split-sheet/check-in/${encodeURIComponent(doc.id)}/${encodeURIComponent(state.token || "")}`;
+  const qrDataUrl = (!locked && state.token) ? await buildQrDataUrl(checkInUrl, { width: 320 }) : "";
+  let signUrl = "";
+  let signQrDataUrl = "";
+  if (locked) {
+    const qr = await qrPayloadForDoc(doc).catch(() => null);
+    signUrl = qr?.url || "";
+    signQrDataUrl = qr?.qrDataUrl || "";
+  }
+  return res.render("checkin-owner", {
+    doc,
+    roster: publicCheckInRoster(doc),
+    checkInUrl,
+    qrDataUrl,
+    signUrl,
+    signQrDataUrl,
+    expiresAt: state.expiresAt,
+    locked,
+    closed,
+    error,
+    notice,
+    supportEmail
+  });
+}
+
+app.get("/split-sheet/check-in", requireWebAuth, async (req, res) => {
+  const usage = await usageSummaryForUser(req.webUser);
+  if (!usage.canCreate) return res.redirect("/account?tab=plans");
+  return res.render("checkin-start", {
+    error: null,
+    values: { songTitle: "", date: "", notes: "", rightsScope: "composition" },
+    supportEmail
+  });
+});
+
+app.post("/split-sheet/check-in", splitSheetSubmitLimiter, requireWebAuth, async (req, res) => {
+  const usage = await usageSummaryForUser(req.webUser);
+  if (!usage.canCreate) return res.redirect("/account?tab=plans");
+  const songTitle = String(req.body?.songTitle || "").trim();
+  const values = {
+    songTitle,
+    date: String(req.body?.date || "").trim(),
+    notes: String(req.body?.notes || "").trim(),
+    rightsScope: normalizeRightsScope(req.body?.rightsScope || "composition")
+  };
+  if (!songTitle) {
+    return res.status(400).render("checkin-start", { error: "Song title is required.", values, supportEmail });
+  }
+  let payload = ensureCheckInPayload({
+    songTitle,
+    date: values.date,
+    notes: values.notes,
+    rightsScope: values.rightsScope,
+    contributors: [],
+    checkInParticipants: []
+  });
+  const saved = await submissionStore.createSubmission({
+    id: nanoid(10),
+    type: "split-sheet",
+    status: CHECKIN_STATUS,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+    ownerUserId: req.webUser.id,
+    ownerEmail: req.webUser.email,
+    payload,
+    ip: requestIp(req),
+    userAgent: String(req.headers["user-agent"] || "")
+  });
+  appendAuditEvent(saved, { type: "checkin-session-started" });
+  await saveSubmissionRow(saved);
+  return res.redirect(`/split-sheet/check-in/${encodeURIComponent(saved.id)}`);
+});
+
+app.get("/split-sheet/check-in/:id/status", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).json({ ok: false, error: "not_found" });
+  if (!canAccessSplitSheet(doc, req.webUser)) return res.status(403).json({ ok: false, error: "forbidden" });
+  const state = getCheckInState(doc);
+  return res.json({
+    ok: true,
+    status: doc.status,
+    open: checkInOpen(doc),
+    closed: Boolean(state.closedAt),
+    locked: Boolean(state.lockedAt) || String(doc.status || "") === "pending-signatures",
+    expiresAt: state.expiresAt,
+    roster: publicCheckInRoster(doc),
+    songTitle: doc.payload?.songTitle || ""
+  });
+});
+
+app.get("/split-sheet/check-in/:id", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet" || !isCheckInDoc(doc) && String(doc.status || "") !== "pending-signatures") {
+    return res.status(404).render("auth-message", {
+      title: "Check-in not found",
+      message: "That check-in session was not found.",
+      details: "",
+      actionHref: "/split-sheet/check-in",
+      actionLabel: "Start check-in",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  if (!canAccessSplitSheet(doc, req.webUser)) {
+    return res.status(403).render("auth-message", {
+      title: "Access denied",
+      message: "Only the session owner can open the check-in board.",
+      details: "",
+      actionHref: "/account",
+      actionLabel: "Account",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  return renderCheckInOwner(req, res, doc, { notice: String(req.query.notice || "") || null });
+});
+
+app.post("/split-sheet/check-in/:id/remove/:participantId", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  try {
+    const next = removeCheckInParticipant(doc, req.params.participantId);
+    next.updatedAt = nowIso();
+    await saveSubmissionRow(next);
+    return res.redirect(`/split-sheet/check-in/${encodeURIComponent(doc.id)}?notice=removed`);
+  } catch (error) {
+    return renderCheckInOwner(req, res, doc, { error: error.message || "Could not remove check-in." });
+  }
+});
+
+app.post("/split-sheet/check-in/:id/close", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  const next = closeCheckInSession(doc);
+  appendAuditEvent(next, { type: "checkin-session-closed" });
+  next.updatedAt = nowIso();
+  await saveSubmissionRow(next);
+  return res.redirect(`/split-sheet/check-in/${encodeURIComponent(doc.id)}?notice=closed`);
+});
+
+app.post("/split-sheet/check-in/:id/lock", requireWebAuth, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !canAccessSplitSheet(doc, req.webUser)) return res.status(403).send("Forbidden");
+  const sharesByParticipantId = {};
+  for (const person of getCheckInState(doc).participants) {
+    sharesByParticipantId[person.id] = {
+      writerShare: Number(req.body?.[`writerShare_${person.id}`] || 0),
+      publisherShare: Number(req.body?.[`publisherShare_${person.id}`] || 0),
+      masterShare: Number(req.body?.[`masterShare_${person.id}`] || 0)
+    };
+  }
+  try {
+    const locked = lockCheckInSession(doc, {
+      sharesByParticipantId,
+      rightsScope: normalizeRightsScope(req.body?.rightsScope || doc.payload?.rightsScope),
+      ensureSessionSignToken: (payload) => ensureSessionQrOnPayload(payload)
+    });
+    stampAgreementBinding(locked.payload);
+    appendAuditEvent(locked, { type: "checkin-session-locked" });
+    locked.updatedAt = nowIso();
+    await saveSubmissionRow(locked);
+    return res.redirect(`/split-sheet/check-in/${encodeURIComponent(locked.id)}?notice=locked`);
+  } catch (error) {
+    return renderCheckInOwner(req, res, doc, { error: error.message || "Could not lock check-in." });
+  }
+});
+
+app.get("/split-sheet/check-in/:id/:token", checkInViewLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !isCheckInDoc(doc)) {
+    return res.status(404).render("auth-message", {
+      title: "Check-in unavailable",
+      message: "This check-in link is invalid or the session ended.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  try {
+    assertValidCheckInToken(doc, req.params.token);
+  } catch (error) {
+    return res.status(error.statusCode || 403).render("auth-message", {
+      title: "Check-in unavailable",
+      message: error.message || "This check-in link is closed.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  return res.render("checkin-join", {
+    doc,
+    token: req.params.token,
+    error: null,
+    success: null,
+    values: {},
+    supportEmail
+  });
+});
+
+app.post("/split-sheet/check-in/:id/:token", checkInSubmitLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || !isCheckInDoc(doc)) {
+    return res.status(404).render("auth-message", {
+      title: "Check-in unavailable",
+      message: "This check-in link is invalid or the session ended.",
+      details: "",
+      actionHref: baseUrl,
+      actionLabel: "Home",
+      debugLink: null,
+      supportEmail
+    });
+  }
+  const values = {
+    legalName: String(req.body?.legalName || ""),
+    stageName: String(req.body?.stageName || ""),
+    email: String(req.body?.email || ""),
+    role: String(req.body?.role || ""),
+    pro: String(req.body?.pro || ""),
+    ipi: String(req.body?.ipi || ""),
+    publisherName: String(req.body?.publisherName || ""),
+    publisherIpi: String(req.body?.publisherIpi || "")
+  };
+  try {
+    const next = addCheckInParticipant(doc, { ...values, token: req.params.token });
+    appendAuditEvent(next, { type: "checkin-participant-added", email: values.email });
+    next.updatedAt = nowIso();
+    await saveSubmissionRow(next);
+    return res.render("checkin-join", {
+      doc: next,
+      token: req.params.token,
+      error: null,
+      success: "You are checked in. Hand the room back to the session owner.",
+      values,
+      supportEmail
+    });
+  } catch (error) {
+    return res.status(error.statusCode || 400).render("checkin-join", {
+      doc,
+      token: req.params.token,
+      error: error.message || "Could not check in.",
+      success: null,
+      values,
+      supportEmail
+    });
+  }
+});
 
 app.get("/split-sheet", splitSheetPublicLimiter, requireWebAuth, async (req, res) => {
   const overrides = {};
@@ -4652,9 +6196,20 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
   const signer = (doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token);
   if (!signer) return res.status(404).send("Invalid sign link");
   if (requireSignerAccount(req, res, signer)) return;
+  if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+    return res.status(410).render("auth-message", {
+      title: "Revision unavailable",
+      message: "This revision has expired or was abandoned and can no longer be signed.",
+      details: "Ask the split-sheet owner to create a fresh revision if ownership still needs to change.",
+      actionHref: "/",
+      actionLabel: "Return home",
+      debugLink: null,
+      supportEmail
+    });
+  }
 
   if (signer.signedAt) {
-    return res.render("split-sign-success", {
+    return res.render("split-sign-success", signerSuccessRenderModel(req, {
       doc,
       signer,
       everyoneSigned: doc.status === "completed",
@@ -4662,7 +6217,7 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
       message: doc.status === "completed"
         ? "Your signature is already saved and the completed split sheet has been issued."
         : "Your signature is already saved. We are waiting on the remaining contributor(s)."
-    });
+    }));
   }
   if (isPast(signer.signerTokenExpiresAt)) {
     return res.status(410).render("auth-message", {
@@ -4687,36 +6242,81 @@ app.get("/split-sheet/sign/:id/:token", signerViewLimiter, async (req, res) => {
     await saveSubmissionRow(doc);
   }
 
-  res.render("split-sign", { doc, signer, timeline: splitSignerTimeline(doc), error: null, success: null });
+  if (req.webUser?.id && optionalSignerAccountId(req, signer) == null) {
+    return res.status(403).render("auth-message", {
+      title: "Wrong account signed in",
+      message: "You are signed in as a different person than this invitation.",
+      details: "Sign out, then open the invite link again. No account is required to sign.",
+      actionHref: "/logout",
+      actionLabel: "Sign out",
+      debugLink: null
+    });
+  }
+  res.render("split-sign", {
+    doc,
+    signer,
+    timeline: splitSignerTimeline(doc),
+    agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
+    fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    error: null,
+    success: null
+  });
 });
 
 function signerProfileFromInput(input = {}) {
+  const choices = applyContributorFieldChoices(input);
   return {
     legalName: String(input.legalName || "").trim(),
     stageName: String(input.stageName || "").trim(),
     role: String(input.role || "").trim(),
     address: String(input.address || "").trim(),
     phone: String(input.phone || "").trim(),
-    pro: String(input.pro || "").trim(),
-    ipi: String(input.ipi || "").trim(),
-    publisherName: String(input.publisherName || "").trim(),
-    publisherIpi: String(input.publisherIpi || "").trim()
+    pro: choices.pro,
+    ipi: choices.ipi,
+    publisherName: choices.publisherName,
+    publisherIpi: choices.publisherIpi
   };
 }
 
+const PROFILE_PLACEHOLDER_VALUES = new Set([
+  "n/a", "na", "none", "no pro", "no publisher", "self-published", "self published",
+  "pending", "ipi pending", "tbd", "not applicable", "unaffiliated"
+]);
+
+function isProvidedProfileValue(value) {
+  const normalized = String(value || "").trim();
+  if (!normalized) return false;
+  return true;
+}
+
+function isPlaceholderProfileValue(value) {
+  return PROFILE_PLACEHOLDER_VALUES.has(String(value || "").trim().toLowerCase());
+}
+
 function missingSignerProfileFields(contributor = {}, rightsScope = "composition") {
+  // Phone and address are optional — they must not block completion.
+  // PRO / IPI / publisher use explicit one-tap choices (None / Pending / Self-published).
   const required = [
     ["legalName", "legal name"],
-    ["role", "role"],
-    ["address", "address"],
-    ["phone", "phone"],
-    ["pro", "PRO"],
-    ["ipi", "IPI number"]
+    ["role", "role"]
+  ];
+  const softRequired = [
+    ["pro", "PRO affiliation"],
+    ["ipi", "IPI status"]
   ];
   if (includesCompositionRights(normalizeRightsScope(rightsScope))) {
-    required.push(["publisherName", "publisher name"], ["publisherIpi", "publisher IPI"]);
+    softRequired.push(
+      ["publisherName", "publisher name (or Self-published / None)"],
+      ["publisherIpi", "publisher IPI (or N/A / Pending)"]
+    );
   }
-  return required.filter(([key]) => !String(contributor[key] || "").trim()).map(([, label]) => label);
+  const missing = required
+    .filter(([key]) => !isProvidedProfileValue(contributor[key]))
+    .map(([, label]) => label);
+  for (const [key, label] of softRequired) {
+    if (!isProvidedProfileValue(contributor[key])) missing.push(label);
+  }
+  return missing;
 }
 
 app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) => {
@@ -4725,13 +6325,35 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   if (!invitation || invitation.type !== "split-sheet" || !invitedSigner) return res.status(404).send("Invalid sign link");
   if (requireSignerAccount(req, res, invitedSigner)) return;
   const typedSignatureName = String(req.body.typedSignatureName || "").trim();
-  const signatureData = String(req.body.signatureData || "").trim();
   const agreementAccepted = ["yes", "true", "1", "on"].includes(String(req.body.agreeToSplits || "").trim().toLowerCase());
-  const profileInput = signerProfileFromInput(req.body);
+  let profileInput;
+  let signatureData = "";
+  try {
+    profileInput = signerProfileFromInput(req.body);
+    signatureData = validateSignatureImage(req.body.signatureData);
+  } catch (error) {
+    return res.status(error.statusCode || 400).render("split-sign", {
+      doc: invitation,
+      signer: invitedSigner,
+      timeline: splitSignerTimeline(invitation),
+      agreementTermsChecksum: agreementTermsChecksum(invitation.payload || {}),
+      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+      error: error.message || "Invalid signature or profile details.",
+      success: null
+    });
+  }
 
   let validationError = null;
   const mutation = await updateSubmissionWithRetry(req.params.id, async (doc) => {
     if (doc.type !== "split-sheet") return { wrongType: true, skipSave: true };
+    if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+      return {
+        immutable: true,
+        message: "This revision has expired or was abandoned and can no longer be signed. Ask the owner for a fresh revision link.",
+        code: "REVISION_EXPIRED",
+        skipSave: true
+      };
+    }
     const contributors = doc.payload?.contributors || [];
     const signerIndex = contributors.findIndex((c) => c.signerToken === req.params.token);
     if (signerIndex < 0) return { invalidToken: true, skipSave: true };
@@ -4742,9 +6364,20 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     if (isPast(currentSigner.signerTokenExpiresAt)) {
       return { expired: true, doc, signer: currentSigner, skipSave: true };
     }
+
+    try {
+      assertDocumentMutable(doc);
+      assertClientSawCurrentTerms(doc.payload, req.body.agreementTermsChecksum);
+    } catch (error) {
+      return { immutable: true, message: error.message, code: error.code, skipSave: true };
+    }
+
+    // Profile updates (legalName etc.) must not change ownership shares/emails of others.
+    const priorEmail = String(currentSigner.email || "").trim().toLowerCase();
     Object.assign(currentSigner, profileInput);
+    if (priorEmail) currentSigner.email = priorEmail; // invite email is identity; do not let the form retarget the slot
     const missingProfile = missingSignerProfileFields(currentSigner, doc.payload?.rightsScope);
-    if (!typedSignatureName || !signatureData.startsWith("data:image/") || !agreementAccepted) {
+    if (!typedSignatureName || !agreementAccepted) {
       validationError = { doc, signer: currentSigner, missingProfile };
       return { invalidInput: true, skipSave: true };
     }
@@ -4754,28 +6387,44 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
     }
 
     currentSigner.typedSignatureName = typedSignatureName;
-    currentSigner.accountUserId = req.webUser.id;
+    const linkedAccountId = optionalSignerAccountId(req, currentSigner);
+    if (linkedAccountId) currentSigner.accountUserId = linkedAccountId;
     currentSigner.signatureData = signatureData;
     currentSigner.agreementAcceptedAt = nowIso();
     currentSigner.agreementVersion = "remote-split-v1";
+    currentSigner.identityMethod = linkedAccountId ? "invite_link_authenticated" : "invite_link";
     currentSigner.signerIp = requestIp(req);
     currentSigner.signerUserAgent = req.headers["user-agent"] || "";
     currentSigner.signedAt = nowIso();
+    Object.assign(currentSigner, bindSignatureToAgreement(currentSigner, doc.payload));
     appendAuditEvent(doc, {
       type: "signer-agreed-and-signed",
       contributorEmail: currentSigner.email,
+      identityMethod: currentSigner.identityMethod,
       ip: requestIp(req),
       userAgent: req.headers["user-agent"] || "",
-      agreementVersion: "remote-split-v1"
+      agreementVersion: "remote-split-v1",
+      signedAgreementChecksum: currentSigner.signedAgreementChecksum
     });
+
+    try {
+      assertAllSignaturesMatchAgreement(doc.payload);
+    } catch (error) {
+      return { immutable: true, message: error.message, code: error.code, skipSave: true };
+    }
 
     const everyoneSigned = contributors.every((c) => c.signedAt);
     const finalizedNow = everyoneSigned && doc.status !== "completed";
     if (finalizedNow) {
+      assertAllSignaturesMatchAgreement(doc.payload);
+      stripClientLegacyBindingMarkers(doc.payload);
+      stampAgreementBinding(doc.payload);
       doc.status = "completed";
       doc.payload.allPartiesAgree = true;
       doc.payload.completedAt = nowIso();
+      doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
       ensurePdfAccessToken(doc);
+      flagCompletionOutbox(doc);
       appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: contributors.length });
     }
     return { signer: currentSigner, everyoneSigned, finalizedNow };
@@ -4784,6 +6433,31 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   if (mutation.notFound) return res.status(404).send("Not found");
   if (mutation.wrongType) return res.status(400).send("Not a split sheet");
   if (mutation.invalidToken) return res.status(404).send("Invalid sign link");
+  if (mutation.immutable) {
+    const staleTerms = mutation.code === "TERMS_VERSION_STALE" || mutation.code === "TERMS_VERSION_REQUIRED";
+    if (staleTerms) {
+      // Re-render the live signing form with current ownership so the signer can reload-review in place.
+      const live = await loadSubmission(req.params.id);
+      const liveSigner = (live?.payload?.contributors || []).find((c) => c.signerToken === req.params.token);
+      return res.status(409).render("split-sign", {
+        doc: live,
+        signer: liveSigner || mutation.signer || {},
+        timeline: splitSignerTimeline(live),
+        agreementTermsChecksum: agreementTermsChecksum(live?.payload || {}),
+        fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+        error: mutation.message || "These ownership terms changed since this page was opened. Reload and review the current splits before signing.",
+        success: null
+      });
+    }
+    return res.status(409).render("auth-message", {
+      title: "Split sheet locked",
+      message: mutation.message || "This split sheet can no longer be changed.",
+      details: "Ask the creator for a revision link if ownership needs to change.",
+      actionHref: "/",
+      actionLabel: "Return home",
+      debugLink: null
+    });
+  }
   if (mutation.expired) {
     return res.status(410).render("auth-message", {
       title: "Signing link expired",
@@ -4800,6 +6474,8 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
       doc: validationError.doc,
       signer: validationError.signer,
       timeline: splitSignerTimeline(validationError.doc),
+      agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
+      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       error: missingProfile.length
         ? `Complete your missing profile details before signing: ${missingProfile.join(", ")}.`
         : "Review confirmation, typed name, and drawn signature are required.",
@@ -4824,17 +6500,33 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow) {
-    ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
-      title: "All Signatures Completed",
-      subjectPrefix: "Completed Split Sheet"
-    }));
-    mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
+    // Archive prior agreements at completion time, before PDF/email side effects.
+    // alreadySigned retries converge interrupted archival and missing completion mail.
+    try {
+      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+        title: "All Signatures Completed",
+        subjectPrefix: "Completed Split Sheet"
+      }));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return res.status(500).render("auth-message", {
+          title: "Server error",
+          message: "Completion was interrupted. Retry the signing link to finish archival.",
+          details: error.message,
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null,
+          supportEmail
+        });
+      }
+      throw error;
+    }
   }
 
   const signer = (mutation.doc.payload?.contributors || []).find((c) => c.signerToken === req.params.token) || mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
-  res.render("split-sign-success", {
+  res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
@@ -4846,7 +6538,7 @@ app.post("/split-sheet/sign/:id/:token", signerSubmitLimiter, async (req, res) =
         ? "Submitted. The final packet was generated and emailed to every contributor."
         : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
       : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
-  });
+  }));
 });
 
 app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
@@ -4854,6 +6546,17 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
   if (!doc || doc.type !== "split-sheet") return res.status(404).send("Not found");
   if (!sessionTokensEqual(doc.payload?.sessionSignToken, req.params.token)) {
     return res.status(404).send("Invalid QR sign link");
+  }
+  if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+    return res.status(410).render("auth-message", {
+      title: "Revision unavailable",
+      message: "This revision has expired or was abandoned and can no longer be signed.",
+      details: "Ask the session host to create a fresh revision from the completed agreement.",
+      actionHref: "/",
+      actionLabel: "Return home",
+      debugLink: null,
+      supportEmail
+    });
   }
   if (isPast(doc.payload.sessionSignTokenExpiresAt)) {
     return res.status(410).render("auth-message", {
@@ -4866,13 +6569,13 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     });
   }
   if (doc.status === "completed") {
-    return res.render("split-sign-success", {
+    return res.render("split-sign-success", signerSuccessRenderModel(req, {
       doc,
       signer: (doc.payload.contributors || [])[0] || {},
       everyoneSigned: true,
       emailResult: doc.payload?.completionEmailDelivery || null,
       message: "This split sheet is already fully signed."
-    });
+    }));
   }
 
   const selectedIndex = Number(req.query.slot);
@@ -4881,38 +6584,50 @@ app.get("/split-sheet/qr/:id/:token", signerViewLimiter, async (req, res) => {
     ? contributors[selectedIndex]
     : null;
 
+  const hadRevisionToken = Boolean(doc.payload?.revisionToken);
+  const revisionUrl = revisionUrlFor(doc);
+  if (!hadRevisionToken && doc.payload?.revisionToken) {
+    // Persist newly minted revision token so locked QR pages always expose a revise path.
+    doc.updatedAt = nowIso();
+    await saveSubmissionRow(doc).catch(() => {});
+  }
+  const qrLocals = {
+    doc,
+    token: req.params.token,
+    slots: publicQrSlots(doc),
+    selected: null,
+    joinMode: false,
+    joinBlocked: sharesAreFrozen(doc.payload),
+    revisionUrl,
+    agreementTermsChecksum: agreementTermsChecksum(doc.payload || {}),
+    fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+    timeline: splitSignerTimeline(doc),
+    error: null
+  };
+
   if (selected && selected.signedAt) {
     return res.render("split-qr", {
-      doc,
-      token: req.params.token,
-      slots: publicQrSlots(doc),
-      selected: null,
-      joinMode: false,
-      error: "That contributor already signed. Pick another open slot or join as a new contributor.",
-      timeline: splitSignerTimeline(doc)
+      ...qrLocals,
+      error: "That contributor already signed. Pick another open slot, or join as a new person before anyone signs."
     });
   }
 
   if (selected) {
     return res.render("split-qr-sign", {
-      doc,
-      token: req.params.token,
+      ...qrLocals,
       signer: selected,
       slotIndex: selectedIndex,
-      joinMode: false,
-      error: null,
-      timeline: splitSignerTimeline(doc)
+      joinMode: false
     });
   }
 
+  const joinRequested = String(req.query.join || "") === "1";
   return res.render("split-qr", {
-    doc,
-    token: req.params.token,
-    slots: publicQrSlots(doc),
-    selected: null,
-    joinMode: String(req.query.join || "") === "1",
-    error: null,
-    timeline: splitSignerTimeline(doc)
+    ...qrLocals,
+    joinMode: joinRequested && !qrLocals.joinBlocked,
+    error: joinRequested && qrLocals.joinBlocked
+      ? "People already started signing. New joiners would change ownership under existing signatures. Create a revision instead."
+      : null
   });
 });
 
@@ -4934,11 +6649,31 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
 
   const typedSignatureName = String(req.body.typedSignatureName || "").trim();
-  const signatureData = String(req.body.signatureData || "").trim();
   const agreementAccepted = ["yes", "true", "1", "on"].includes(String(req.body.agreeToSplits || "").trim().toLowerCase());
-  const profileInput = signerProfileFromInput(req.body);
-  const email = String(req.body.email || "").trim();
-  const joinMode = String(req.body.joinMode || "") === "1";
+  const joinOnly = String(req.body.joinOnly || "") === "1" || String(req.body.action || "") === "join";
+  const wantsSignature = Boolean(String(req.body.signatureData || "").trim() || typedSignatureName);
+  let profileInput;
+  let signatureData = "";
+  try {
+    profileInput = signerProfileFromInput(req.body);
+    if (wantsSignature && !joinOnly) signatureData = validateSignatureImage(req.body.signatureData);
+  } catch (error) {
+    return res.status(error.statusCode || 400).render("split-qr", {
+      doc: invitation,
+      token: req.params.token,
+      slots: publicQrSlots(invitation),
+      selected: null,
+      joinMode: true,
+      joinBlocked: sharesAreFrozen(invitation.payload),
+      revisionUrl: invitation.payload?.revisionToken ? `${baseUrl}/split-sheet/revise/${invitation.id}/${invitation.payload.revisionToken}` : null,
+      agreementTermsChecksum: agreementTermsChecksum(invitation.payload || {}),
+      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+      timeline: splitSignerTimeline(invitation),
+      error: error.message || "Invalid details."
+    });
+  }
+  const email = String(req.body.email || "").trim().toLowerCase();
+  const joinMode = String(req.body.joinMode || "") === "1" || joinOnly;
   const requestedSlot = Number(req.body.slotIndex);
   let validationError = null;
 
@@ -4950,24 +6685,49 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
     if (isPast(doc.payload.sessionSignTokenExpiresAt)) {
       return { expired: true, doc, skipSave: true };
     }
+    if (doc.payload?.revisionOfId && revisionIsAbandonedOrExpired(doc)) {
+      return {
+        immutable: true,
+        message: "This revision has expired or was abandoned and can no longer be signed. Ask the owner for a fresh revision.",
+        skipSave: true
+      };
+    }
+    try {
+      assertDocumentMutable(doc);
+    } catch (error) {
+      return { immutable: true, message: error.message, skipSave: true };
+    }
 
     let contributors = doc.payload.contributors || [];
     let signerIndex = Number.isInteger(requestedSlot) ? requestedSlot : -1;
 
     if (joinMode) {
+      try {
+        assertQrJoinAllowed(doc.payload);
+      } catch (error) {
+        return { sharesFrozen: true, message: error.message, skipSave: true };
+      }
       if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
         validationError = { doc, missingProfile: ["email"], joinMode: true };
         return { invalidInput: true, skipSave: true };
       }
       const existing = contributors.findIndex((contributor) =>
-        String(contributor.email || "").trim().toLowerCase() === email.toLowerCase()
+        String(contributor.email || "").trim().toLowerCase() === email
       );
       if (existing >= 0) {
         signerIndex = existing;
       } else {
         const newContributor = {
-          ...profileInput,
+          legalName: profileInput.legalName,
+          stageName: profileInput.stageName,
+          role: profileInput.role || "Writer",
+          address: profileInput.address || "",
+          phone: profileInput.phone || "",
           email,
+          pro: profileInput.pro || "",
+          ipi: profileInput.ipi || "",
+          publisherName: profileInput.publisherName || "",
+          publisherIpi: profileInput.publisherIpi || "",
           writerShare: 0,
           publisherShare: 0,
           masterShare: 0,
@@ -4992,6 +6752,10 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
           userAgent: req.headers["user-agent"] || ""
         });
       }
+      // Collect-joiners-first: join without signing keeps the QR usable for more people.
+      if (joinOnly || !wantsSignature) {
+        return { joinedOnly: true, signer: contributors[signerIndex], slotIndex: signerIndex };
+      }
     }
 
     if (signerIndex < 0 || signerIndex >= contributors.length) {
@@ -5003,15 +6767,34 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       return { alreadySigned: true, signer: currentSigner, skipSave: true };
     }
 
-    Object.assign(currentSigner, profileInput);
-    if (email) currentSigner.email = email;
-    if (!currentSigner.email) {
+    // Require an explicit email confirmation on every QR signature, matching the browser form.
+    const slotEmail = String(currentSigner.email || "").trim().toLowerCase();
+    if (!email) {
       validationError = { doc, signer: currentSigner, missingProfile: ["email"], slotIndex: signerIndex };
       return { invalidInput: true, skipSave: true };
     }
+    if (slotEmail && slotEmail !== email) {
+      return {
+        forbiddenSlot: true,
+        message: "That email does not match the selected contributor. Choose your own slot or join as a new person before signing starts.",
+        skipSave: true
+      };
+    }
+    if (!slotEmail) {
+      currentSigner.email = email;
+    }
+
+    try {
+      assertClientSawCurrentTerms(doc.payload, req.body.agreementTermsChecksum);
+    } catch (error) {
+      return { immutable: true, message: error.message, skipSave: true };
+    }
+
+    Object.assign(currentSigner, profileInput);
+    if (slotEmail) currentSigner.email = slotEmail;
 
     const missingProfile = missingSignerProfileFields(currentSigner, doc.payload?.rightsScope);
-    if (!typedSignatureName || !signatureData.startsWith("data:image/") || !agreementAccepted) {
+    if (!typedSignatureName || !signatureData || !agreementAccepted) {
       validationError = { doc, signer: currentSigner, missingProfile, slotIndex: signerIndex };
       return { invalidInput: true, skipSave: true };
     }
@@ -5020,7 +6803,6 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       return { invalidInput: true, skipSave: true };
     }
 
-    // Keep ownership totals valid after a QR join redistribution.
     const totals = splitTotals(contributors);
     const rightsScope = normalizeRightsScope(doc.payload?.rightsScope);
     const compositionOk = !includesCompositionRights(rightsScope)
@@ -5041,10 +6823,12 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
     currentSigner.signatureData = signatureData;
     currentSigner.agreementAcceptedAt = nowIso();
     currentSigner.agreementVersion = "remote-split-v1";
+    currentSigner.identityMethod = "qr_session_email";
     currentSigner.signerIp = requestIp(req);
     currentSigner.signerUserAgent = req.headers["user-agent"] || "";
     currentSigner.signedAt = nowIso();
     currentSigner.viewedAt = currentSigner.viewedAt || nowIso();
+    Object.assign(currentSigner, bindSignatureToAgreement(currentSigner, doc.payload));
     if (!currentSigner.signerToken) {
       currentSigner.signerToken = nanoid(22);
       currentSigner.signerTokenExpiresAt = hoursFromNow(signerLinkTtlHours);
@@ -5052,24 +6836,63 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
     appendAuditEvent(doc, {
       type: "qr-signer-agreed-and-signed",
       contributorEmail: currentSigner.email,
+      identityMethod: currentSigner.identityMethod,
       ip: requestIp(req),
       userAgent: req.headers["user-agent"] || "",
-      agreementVersion: "remote-split-v1"
+      agreementVersion: "remote-split-v1",
+      signedAgreementChecksum: currentSigner.signedAgreementChecksum
     });
+
+    try {
+      assertAllSignaturesMatchAgreement(doc.payload);
+    } catch (error) {
+      return { immutable: true, message: error.message, skipSave: true };
+    }
 
     const everyoneSigned = contributors.every((contributor) => contributor.signedAt);
     const finalizedNow = everyoneSigned && doc.status !== "completed";
     if (finalizedNow) {
+      assertAllSignaturesMatchAgreement(doc.payload);
+      stripClientLegacyBindingMarkers(doc.payload);
+      stampAgreementBinding(doc.payload);
       doc.status = "completed";
       doc.payload.allPartiesAgree = true;
       doc.payload.completedAt = nowIso();
+      doc.payload.agreementTermsChecksum = agreementTermsChecksum(doc.payload);
+      doc.payload.sessionSignTokenExpiresAt = nowIso();
       ensurePdfAccessToken(doc);
+      flagCompletionOutbox(doc);
       appendAuditEvent(doc, { type: "split-sheet-finalized", contributorCount: contributors.length, via: "qr" });
     }
     return { signer: currentSigner, everyoneSigned, finalizedNow, slotIndex: signerIndex };
   });
 
   if (mutation.notFound || mutation.wrongType || mutation.invalidToken) return res.status(404).send("Invalid QR sign link");
+  if (mutation.forbiddenSlot) {
+    return res.status(403).render("auth-message", {
+      title: "Wrong contributor slot",
+      message: mutation.message || "That email does not match the selected contributor.",
+      details: "Pick your own open slot, or join as a new person before anyone signs.",
+      actionHref: `/split-sheet/qr/${req.params.id}/${req.params.token}`,
+      actionLabel: "Back to QR signing",
+      debugLink: null
+    });
+  }
+  if (mutation.immutable || mutation.sharesFrozen) {
+    const revise = mutation.doc?.payload?.revisionToken
+      ? `/split-sheet/revise/${mutation.doc.id}/${mutation.doc.payload.revisionToken}`
+      : null;
+    return res.status(409).render("auth-message", {
+      title: "Split sheet locked",
+      message: mutation.message || "Ownership terms are locked after the first signature.",
+      details: revise
+        ? "Open the revision link from the completion email or vault to create a new version with fresh signatures."
+        : "Ask the session host to create a revision if the splits need to change.",
+      actionHref: revise || "/",
+      actionLabel: revise ? "Create a revision" : "Return home",
+      debugLink: null
+    });
+  }
   if (mutation.expired) {
     return res.status(410).render("auth-message", {
       title: "QR sign link expired",
@@ -5080,6 +6903,24 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       debugLink: null
     });
   }
+  if (mutation.joinedOnly) {
+    return res.render("split-qr", {
+      doc: mutation.doc,
+      token: req.params.token,
+      slots: publicQrSlots(mutation.doc),
+      selected: null,
+      joinMode: false,
+      joinBlocked: sharesAreFrozen(mutation.doc.payload),
+      revisionUrl: mutation.doc.payload?.revisionToken
+        ? `${baseUrl}/split-sheet/revise/${mutation.doc.id}/${mutation.doc.payload.revisionToken}`
+        : null,
+      agreementTermsChecksum: agreementTermsChecksum(mutation.doc.payload || {}),
+      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
+      timeline: splitSignerTimeline(mutation.doc),
+      error: null,
+      notice: `${mutation.signer?.legalName || mutation.signer?.email || "You"} joined. Shares were rebalanced evenly. Others can still join until the first signature.`
+    });
+  }
   if (mutation.invalidInput) {
     const missingProfile = validationError?.missingProfile || [];
     return res.status(400).render("split-qr-sign", {
@@ -5088,6 +6929,8 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
       signer: validationError.signer || { ...profileInput, email },
       slotIndex: validationError.slotIndex ?? requestedSlot,
       joinMode,
+      agreementTermsChecksum: agreementTermsChecksum(validationError.doc.payload || {}),
+      fieldOptions: { pro: PRO_OPTIONS, ipi: IPI_OPTIONS, publisher: PUBLISHER_OPTIONS },
       timeline: splitSignerTimeline(validationError.doc),
       error: validationError.totalsError
         ? "Ownership totals must equal 100% before this signature can be saved."
@@ -5114,17 +6957,31 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
   }
 
   let emailResult = mutation.doc.payload?.completionEmailDelivery || null;
-  if (mutation.finalizedNow) {
-    ({ emailResult } = await sendCompletedSplitSheetPacket(mutation.doc, {
-      title: "All Signatures Completed",
-      subjectPrefix: "Completed Split Sheet"
-    }));
-    mutation.doc = await loadSubmission(mutation.doc.id) || mutation.doc;
+  if (mutation.finalizedNow || (mutation.alreadySigned && String(mutation.doc.status || "").toLowerCase() === "completed" && hasCompletionOutboxFlag(mutation.doc))) {
+    try {
+      ({ doc: mutation.doc, emailResult } = await recoverInterruptedRevisionCompletion(mutation.doc, {
+        title: "All Signatures Completed",
+        subjectPrefix: "Completed Split Sheet"
+      }));
+    } catch (error) {
+      if (error?.code === "INJECTED_ARCHIVE_FAILURE") {
+        return res.status(500).render("auth-message", {
+          title: "Server error",
+          message: "Completion was interrupted. Retry the signing link to finish archival.",
+          details: error.message,
+          actionHref: "/",
+          actionLabel: "Return home",
+          debugLink: null,
+          supportEmail
+        });
+      }
+      throw error;
+    }
   }
 
   const signer = mutation.signer;
   const everyoneSigned = mutation.doc.status === "completed";
-  return res.render("split-sign-success", {
+  return res.render("split-sign-success", signerSuccessRenderModel(req, {
     doc: mutation.doc,
     signer,
     everyoneSigned,
@@ -5136,7 +6993,7 @@ app.post("/split-sheet/qr/:id/:token", signerSubmitLimiter, async (req, res) => 
           ? "Submitted. The final packet was generated and emailed to every contributor."
           : "Submitted and finalized, but email delivery reported a problem. The completed packet remains available for download.")
         : "Submitted. Your signature is saved. We are waiting on the remaining signer(s)."
-  });
+  }));
 });
 
 app.get("/verify/split-sheet/:id", splitSheetPublicLimiter, async (req, res) => {
@@ -5154,41 +7011,199 @@ app.get("/verify/split-sheet/:id", splitSheetPublicLimiter, async (req, res) => 
   return res.render("verify-split-sheet", { record, error: null });
 });
 
+app.post("/split-sheet/pdf/:id/refresh-link", pdfRefreshLimiter, async (req, res) => {
+  const doc = await loadSubmission(req.params.id);
+  if (!doc || doc.type !== "split-sheet") return res.status(404).send("Not found");
+  const email = String(req.body.email || "").trim().toLowerCase();
+  const contributor = (doc.payload?.contributors || []).find((row) => String(row.email || "").trim().toLowerCase() === email);
+  // Always respond generically to avoid account/email enumeration.
+  const generic = {
+    title: "Check your email",
+    message: "If that address is on this split sheet, we sent a fresh download link.",
+    details: "Links expire for security. Signed-in owners can always download from their vault.",
+    actionHref: "/",
+    actionLabel: "Return home",
+    debugLink: null,
+    supportEmail
+  };
+  if (!contributor || String(doc.status || "").toLowerCase() !== "completed") {
+    return res.status(200).render("auth-message", generic);
+  }
+  try {
+    const beforeToken = doc.payload?.pdfAccessToken || null;
+    const beforeEpoch = doc.payload?.pdfLinkEpoch || null;
+    const beforeExpireAt = doc.payload?.pdfLegacyLinksExpireAt || null;
+    ensurePdfAccessToken(doc);
+    const tokenOrEpochChanged = doc.payload.pdfAccessToken !== beforeToken
+      || String(doc.payload.pdfLinkEpoch || "") !== String(beforeEpoch || "")
+      || String(doc.payload.pdfLegacyLinksExpireAt || "") !== String(beforeExpireAt || "");
+    if (tokenOrEpochChanged) {
+      doc.updatedAt = nowIso();
+      await saveSubmissionRow(doc);
+    }
+    const link = pdfDownloadUrl(doc, { purpose: "final" });
+    const emailResult = await sendEmail({
+      to: [email],
+      subject: `Fresh download link — ${doc.payload?.songTitle || "Split sheet"}`,
+      html: `<p>Here is a fresh download link for <b>${escapeHtml(doc.payload?.songTitle || "your split sheet")}</b>.</p><p><a href="${escapeHtml(link)}">Download final PDF</a></p><p>This link expires for security. Submission ID: ${escapeHtml(doc.id)}</p>`
+    });
+    if (!emailResult?.ok) {
+      console.error(JSON.stringify({
+        event: "pdf_refresh_email_failed",
+        docId: doc.id,
+        code: emailResult?.reason || emailResult?.code || "delivery_failed",
+        message: emailResult?.error || emailResult?.reason || "Fresh PDF link email was not delivered",
+        skipped: Boolean(emailResult?.skipped)
+      }));
+    }
+  } catch (error) {
+    console.error(JSON.stringify({
+      event: "pdf_refresh_email_failed",
+      docId: doc.id,
+      code: error.code || "exception",
+      message: error.message || String(error)
+    }));
+  }
+  return res.status(200).render("auth-message", generic);
+});
+
+function pdfRefreshFormHtml(docId) {
+  return `<form method="post" action="/split-sheet/pdf/${encodeURIComponent(docId)}/refresh-link" class="card" style="margin-top:16px"><label>Email on the split sheet<input type="email" name="email" required></label><button type="submit">Email me a fresh link</button></form>`;
+}
+async function sendLocalFinalPdf(res, docJson, inline) {
+  const kind = pdfPurposeForDoc(docJson) === "final" ? "final" : "summary";
+  const finalPdf = splitPdfPath(docJson.id);
+  if (!fs.existsSync(finalPdf)) return false;
+  // Binary PDF responses keep no-referrer so download URLs with tokens are not leaked onward.
+  res.setHeader("Referrer-Policy", "no-referrer");
+  if (inline) {
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", pdfContentDisposition(docJson.id, kind === "final" ? "final" : "summary", true));
+    res.sendFile(finalPdf);
+    return true;
+  }
+  res.download(finalPdf, pdfDownloadFilename(docJson.id, kind === "final" ? "final" : "summary"));
+  return true;
+}
 app.get("/split-sheet/pdf/:id", splitSheetPublicLimiter, async (req, res) => {
-  const docJson = await loadSubmission(req.params.id);
+  let docJson = await loadSubmission(req.params.id);
   if (!docJson) return res.status(404).send("Not found");
   if (docJson.type !== "split-sheet") return res.status(400).send("Not a split sheet");
   const inline = wantsInlinePdf(req);
+  res.setHeader("Cache-Control", "private, no-store");
   if (!canDownloadSplitPdf(req, docJson)) {
+    // HTML pages that host forms must keep a CSRF-compatible referrer policy.
+    res.setHeader("Referrer-Policy", "strict-origin");
+    const purpose = pdfPurposeForDoc(docJson);
     return res.status(403).render("auth-message", {
       title: "PDF link restricted",
-      message: "This split sheet requires a valid download link or signed-in access.",
-      details: "Use the download link from the completion email, or sign in with the account that created the split sheet.",
-      actionHref: `/login?next=${encodeURIComponent(req.originalUrl || "/account")}`,
+      message: purpose === "final"
+        ? "This download link is missing, expired, or was revoked."
+        : "This interim summary link is no longer available.",
+      details: "Request a fresh link to the email on the sheet, or sign in to the account that created it.",
+      actionHref: "/login?next=/account",
       actionLabel: "Sign in",
       debugLink: null,
-      supportEmail
+      supportEmail,
+      extraHtml: pdfRefreshFormHtml(docJson.id)
     });
   }
 
-  const finalPdf = splitPdfPath(docJson.id);
-  if (fs.existsSync(finalPdf)) {
-    if (inline) {
-      res.setHeader("Content-Type", "application/pdf");
-      res.setHeader("Content-Disposition", pdfContentDisposition(docJson.id, "final", true));
-      return res.sendFile(finalPdf);
+  // Reconcile only after the caller has proven access, and only for revisions
+  // flagged by this release. A bare PDF URL must not archive historical chains.
+  if (String(docJson.status || "").toLowerCase() === "completed" && docJson.payload?.revisionOfId && hasCompletionOutboxFlag(docJson)) {
+    try {
+      await reconcileRevisionArchival(docJson);
+    } catch (error) {
+      if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
     }
-    return res.download(finalPdf, pdfDownloadFilename(docJson.id));
+    docJson = await loadSubmission(docJson.id) || docJson;
   }
   try {
+    docJson = await reconcileCompletedSuccessorForPredecessor(docJson);
+  } catch (error) {
+    if (error?.code !== "INJECTED_ARCHIVE_FAILURE") throw error;
+  }
+
+  const kind = pdfPurposeForDoc(docJson) === "final" ? "final" : "summary";
+  if (await sendLocalFinalPdf(res, docJson, inline)) return;
+  let storageTransient = false;
+  try {
+    res.setHeader("Referrer-Policy", "no-referrer");
     if (await streamStoredFinalPdf(docJson, res, { inline })) {
       return;
     }
   } catch (error) {
+    storageTransient = !isS3NotFoundError(error);
     console.error(`Failed to stream final PDF from S3 for ${docJson.id}:`, error.message || error);
+    if (storageTransient) {
+      res.setHeader("Referrer-Policy", "strict-origin");
+      return res.status(503).render("auth-message", {
+        title: "Final PDF temporarily unavailable",
+        message: "The signed final agreement could not be retrieved right now.",
+        details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment, or request a fresh link to the email on the sheet.",
+        actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+        actionLabel: "Retry download",
+        debugLink: null,
+        supportEmail,
+        extraHtml: pdfRefreshFormHtml(docJson.id)
+      });
+    }
   }
 
-  // fallback summary packet if final not generated yet
+  const isCompletedFinal = String(docJson.status || "").toLowerCase() === "completed"
+    || Boolean(docJson.payload?.completedAt)
+    || kind === "final";
+  if (isCompletedFinal) {
+    try {
+      const missing = await storedFinalPdfMissing(docJson);
+      if (!missing) {
+        res.setHeader("Referrer-Policy", "strict-origin");
+        return res.status(503).render("auth-message", {
+          title: "Final PDF temporarily unavailable",
+          message: "The signed final agreement could not be retrieved right now.",
+          details: "Storage reported the file is present but it could not be streamed. Retry in a moment.",
+          actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+          actionLabel: "Retry download",
+          debugLink: null,
+          supportEmail,
+          extraHtml: pdfRefreshFormHtml(docJson.id)
+        });
+      }
+      // Rebuild only when no stored final exists. Keep any recorded auditChecksum.
+      await regenerateMissingFinalPdf(docJson);
+      if (await sendLocalFinalPdf(res, docJson, inline)) return;
+    } catch (error) {
+      console.error(`Failed to regenerate final PDF for ${docJson.id}:`, error.message || error);
+      if (error.code === "PDF_STORAGE_TRANSIENT") {
+        res.setHeader("Referrer-Policy", "strict-origin");
+        return res.status(503).render("auth-message", {
+          title: "Final PDF temporarily unavailable",
+          message: "The signed final agreement could not be retrieved right now.",
+          details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment.",
+          actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+          actionLabel: "Retry download",
+          debugLink: null,
+          supportEmail,
+          extraHtml: pdfRefreshFormHtml(docJson.id)
+        });
+      }
+    }
+    res.setHeader("Referrer-Policy", "strict-origin");
+    return res.status(503).render("auth-message", {
+      title: "Final PDF temporarily unavailable",
+      message: "The signed final agreement could not be retrieved right now.",
+      details: "This is a temporary storage issue, not a change to your ownership terms. Retry in a moment, or request a fresh link to the email on the sheet. Contact support if the problem continues.",
+      actionHref: `/split-sheet/pdf/${encodeURIComponent(docJson.id)}?token=${encodeURIComponent(String(req.query.token || ""))}${inline ? "&view=1" : ""}`,
+      actionLabel: "Retry download",
+      debugLink: null,
+      supportEmail,
+      extraHtml: pdfRefreshFormHtml(docJson.id)
+    });
+  }
+
+  // Pending/incomplete docs may still serve an interim summary packet.
+  res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", pdfContentDisposition(docJson.id, "summary", inline));
 

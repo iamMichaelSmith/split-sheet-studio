@@ -160,6 +160,17 @@ Key scripts live in `deploy/aws/`:
 7. deploy ECS service
 8. attach DNS and HTTPS through Route 53 + ACM + ALB
 
+## Image identity
+Build with the git commit baked in so `/health` identifies the running code even if `APP_RELEASE_ID` is stale:
+
+```bash
+GIT_COMMIT=$(git rev-parse HEAD)
+docker build --build-arg GIT_COMMIT="$GIT_COMMIT" -t split-sheet-studio:"$GIT_COMMIT" .
+# or: GIT_COMMIT=$GIT_COMMIT docker compose build
+```
+
+`/health` returns `release` (prefers baked `APP_BUILD_COMMIT`), plus `commit` and optional `releaseId`.
+
 ## Operational checks
 Hosted checks:
 - `https://app.splitsheetstudio.com/health`

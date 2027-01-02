@@ -1,8 +1,9 @@
 ﻿<!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
   <title><%= title %> | Split Sheet Studio</title>
   <link rel="stylesheet" href="/style.css?v=2">
   <%- include('partials/analytics') %>
@@ -27,6 +28,9 @@
       <% } %>
       <% if (typeof supportEmail === "string" && supportEmail) { %>
         <p class="small">Need help? <a href="mailto:<%= supportEmail %>"><%= supportEmail %></a></p>
+      <% } %>
+      <% if (typeof extraHtml === "string" && extraHtml) { %>
+        <%- extraHtml %>
       <% } %>
     </div>
   </div>

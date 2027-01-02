@@ -3,6 +3,11 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   if (root && root.document) api.install(root);
 })(typeof window !== "undefined" ? window : globalThis, function () {
+  // Google Ads imports these exact GA4 names (keep unchanged):
+  // sign_up (acquisition only; server queue), purchase, split_sheet_sent,
+  // begin_checkout, plugin_download, contact.
+  // This module handles plugin_download, contact, and begin_checkout on forms.
+
   function pathnameOf(href, origin) {
     try {
       return new URL(href, origin || "https://splitsheetstudio.com").pathname;

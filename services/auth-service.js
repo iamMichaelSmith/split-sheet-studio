@@ -1,5 +1,7 @@
 const crypto = require("crypto");
+const { promisify } = require("util");
 const { nanoid } = require("nanoid");
+const scryptAsync = promisify(crypto.scrypt);
 
 class ApiAuthError extends Error {
   constructor(message, statusCode = 401) {
@@ -25,20 +27,23 @@ function randomToken(size = 32) {
   return crypto.randomBytes(size).toString("hex");
 }
 
-function hashPassword(password) {
+async function hashPassword(password) {
   const normalized = String(password || "");
   const salt = crypto.randomBytes(16).toString("hex");
-  const derivedKey = crypto.scryptSync(normalized, salt, 64).toString("hex");
+  const derivedKey = (await scryptAsync(normalized, salt, 64)).toString("hex");
   return `scrypt:${salt}:${derivedKey}`;
 }
 
-function verifyPassword(password, storedHash) {
+async function verifyPassword(password, storedHash) {
   const normalized = String(password || "");
   const parts = String(storedHash || "").split(":");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, expected] = parts;
-  const actual = crypto.scryptSync(normalized, salt, 64).toString("hex");
-  return crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"));
+  const actual = (await scryptAsync(normalized, salt, 64)).toString("hex");
+  const expectedBuf = Buffer.from(expected, "hex");
+  const actualBuf = Buffer.from(actual, "hex");
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
 const attributionColumnNames = [
@@ -1084,7 +1089,7 @@ function createAuthService({
     const row = {
       id: nanoid(16),
       email: normalizedEmail,
-      passwordHash: hashPassword(normalizedPassword),
+      passwordHash: await hashPassword(normalizedPassword),
       displayName: normalizedDisplayName,
       planKey,
       planUpdatedAt: timestamp,
@@ -1246,7 +1251,7 @@ function createAuthService({
     }
 
     const row = await adapter.userByEmail(normalizedEmail);
-    if (!row || row.status !== "active" || !verifyPassword(normalizedPassword, row.password_hash)) {
+    if (!row || row.status !== "active" || !(await verifyPassword(normalizedPassword, row.password_hash))) {
       throw new ApiAuthError("Invalid credentials.", 401);
     }
     if (enforceEmailVerification && !row.email_verified_at) {
@@ -1451,7 +1456,7 @@ function createAuthService({
       const updatedAt = nowIso();
       const updatedUser = await adapter.updateUserPassword({
         id: row.user_id,
-        passwordHash: hashPassword(normalizedPassword),
+        passwordHash: await hashPassword(normalizedPassword),
         updatedAt
       });
       await adapter.deletePasswordResetByUserId(row.user_id);
