@@ -22,6 +22,7 @@ function publicVerificationView(doc, { baseUrl = "", checksumMatch = null } = {}
     id: doc.id,
     verificationId: verificationIdFor({ ...doc, payload: { ...payload, auditChecksum: checksum } }),
     songTitle: String(payload.songTitle || "").trim() || "Untitled song",
+    version: Number.isFinite(Number(payload.version)) && Number(payload.version) >= 1 ? Math.trunc(Number(payload.version)) : null,
     status: String(doc.status || "").trim() || "unknown",
     completed: String(doc.status || "").toLowerCase() === "completed",
     signedAt,

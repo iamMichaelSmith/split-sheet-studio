@@ -21,7 +21,9 @@
         <p><b>Song:</b> <%= songTitle %> <% if (typeof version !== 'undefined' && version) { %>(v<%= version %>)<% } %></p>
       <% } %>
 
-      <% if (emailResult && emailResult.ok) { %>
+      <% if (typeof finalizing !== 'undefined' && finalizing) { %>
+        <p class="banner" id="packetDelivery"><b>Finalizing your PDF…</b> The split sheet is saved. The final PDF and email will be ready in a moment.</p>
+      <% } else if (emailResult && emailResult.ok) { %>
         <p style="color:#9be49b;"><b>Email status:</b> Sent successfully.</p>
       <% } else if (emailResult && emailResult.reason === 'smtp_not_configured') { %>
         <p style="color:#ffd48a;"><b>Email status:</b> SMTP is not configured. Set SMTP_USER + SMTP_PASS in .env to send copies automatically.</p>
@@ -60,6 +62,31 @@
   </div>
 <% if(typeof clearDraftKey === 'string') { %>
 <script nonce="<%= cspNonce %>">try { localStorage.removeItem(<%- JSON.stringify(clearDraftKey).replace(/</g,'\\u003c') %>); } catch {}</script>
+<% } %>
+<% if (typeof finalizing !== 'undefined' && finalizing && typeof packetPollUrl !== 'undefined' && packetPollUrl) { %>
+<script nonce="<%= cspNonce %>">
+  (function () {
+    var delivery = document.getElementById("packetDelivery");
+    function tick() {
+      fetch(<%- JSON.stringify(packetPollUrl) %>, { credentials: "same-origin", headers: { accept: "application/json" } })
+        .then(function (response) { return response.ok ? response.json() : null; })
+        .then(function (data) {
+          if (!data) { setTimeout(tick, 1200); return; }
+          if (data.emailOk) {
+            if (delivery) delivery.innerHTML = "<b>Email status:</b> Sent successfully.";
+            return;
+          }
+          if (data.emailFailed) {
+            if (delivery) delivery.innerHTML = "<b>Email status:</b> Attempted but failed.";
+            return;
+          }
+          setTimeout(tick, 1000);
+        })
+        .catch(function () { setTimeout(tick, 1500); });
+    }
+    tick();
+  })();
+</script>
 <% } %>
 </body>
 </html>
