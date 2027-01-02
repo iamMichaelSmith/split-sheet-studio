@@ -320,6 +320,26 @@ async function completeQrSlotSign(page, values, options) {
   return body;
 }
 
+/** Sign a QR slot using already pre-filled PRO/IPI/publisher from check-in. */
+async function completeQrSlotSignPreservingChoices(page, { legalName, email }) {
+  assert.equal(await page.locator('meta[name="referrer"]').getAttribute("content"), "strict-origin");
+  assert.equal(await page.inputValue("#qr-signer-proMode"), "ASCAP");
+  assert.equal(await page.inputValue("#qr-signer-ipiMode"), "Entered");
+  assert.ok(await page.inputValue("#qr-signer-ipi"));
+  assert.equal(await page.inputValue("#qr-signer-publisherMode"), "Self-published");
+  await page.fill('input[name="email"]', email);
+  const agree = page.locator('input[name="agreeToSplits"]');
+  if (await agree.count()) await agree.check();
+  await page.fill('input[name="typedSignatureName"]', legalName);
+  await drawSignature(page);
+  await assertDrawnSignature(page);
+  await page.locator('button[type="submit"]').first().click();
+  await page.waitForTimeout(1500);
+  const body = await page.locator("body").innerText();
+  assert.doesNotMatch(body, /Request blocked|could not be verified|Enter your IPI|publisher name/i);
+  return body;
+}
+
 async function joinQrContributor(page, { legalName, role, email }) {
   await page.fill('input[name="legalName"]', legalName);
   await page.fill('input[name="role"]', role);
@@ -1464,10 +1484,11 @@ test("Chromium mobile: QR check-in with 3 phones then signing", async (t) => {
 
   const shortLink = await ownerPage.inputValue("#checkinShortLink");
   assert.match(shortLink, /\/split-sheet\/check-in\//);
+  const xssName = "<img src=x onerror=alert(1)>";
   const people = [
     { name: "Phone Ada", email: "phone-ada@example.test", role: "songwriter" },
     { name: "Phone Bea", email: "phone-bea@example.test", role: "producer" },
-    { name: "Phone Cy", email: "phone-cy@example.test", role: "writer" }
+    { name: xssName, email: "phone-cy@example.test", role: "writer" }
   ];
   for (const [index, person] of people.entries()) {
     const mobile = await browser.newContext({ viewport: { width: 375, height: 812 } });
@@ -1484,11 +1505,22 @@ test("Chromium mobile: QR check-in with 3 phones then signing", async (t) => {
     await mobile.close();
   }
 
-  await ownerPage.waitForTimeout(3500);
-  await ownerPage.reload();
-  await ownerPage.locator("#checkinRoster").getByText("Phone Ada").waitFor();
+  // Live poll path must render XSS payload as text, never as HTML.
+  const xssDeadline = Date.now() + 12000;
+  let rosterText = "";
+  while (Date.now() < xssDeadline) {
+    rosterText = await ownerPage.locator("#checkinRoster").innerText();
+    if (rosterText.includes("<img src=x onerror=alert(1)>")) break;
+    await ownerPage.waitForTimeout(500);
+  }
+  assert.match(rosterText, /<img src=x onerror=alert\(1\)>/);
+  assert.equal(await ownerPage.locator("#checkinRoster img").count(), 0);
   await ownerPage.screenshot({ path: path.join(outDir, "owner-board-three.png"), fullPage: true });
 
+  // Ensure lock form fieldsets match the full roster (poll may trigger a reload).
+  await ownerPage.reload();
+  await ownerPage.locator("#checkinRoster").getByText("Phone Ada").waitFor();
+  assert.equal(await ownerPage.locator("#checkinRoster img").count(), 0);
   const shareInputs = await ownerPage.locator("input[id^='writer-']").all();
   assert.equal(shareInputs.length, 3);
   const ids = [];
@@ -1518,9 +1550,8 @@ test("Chromium mobile: QR check-in with 3 phones then signing", async (t) => {
     const page = await mobile.newPage();
     await page.goto(`${qr.url}?slot=${index}`);
     await page.screenshot({ path: path.join(outDir, `mobile-sign-${index + 1}.png`), fullPage: true });
-    await completeQrSlotSign(page, {
+    await completeQrSlotSignPreservingChoices(page, {
       legalName: person.name,
-      role: person.role,
       email: person.email
     });
     await mobile.close();

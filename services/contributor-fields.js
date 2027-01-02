@@ -25,6 +25,51 @@ const PUBLISHER_OPTIONS = [
   { value: "Named", label: "Named publisher (enter below)" }
 ];
 
+const PRO_KNOWN = new Set(["None", "ASCAP", "BMI", "SESAC", "GMR"]);
+
+function inferProMode(pro) {
+  const text = String(pro || "").trim();
+  if (!text) return "";
+  if (/^(none|n\/a|na|not registered|no pro|unaffiliated)$/i.test(text)) return "None";
+  if (PRO_KNOWN.has(text)) return text;
+  return "Other";
+}
+
+function inferIpiMode(ipi) {
+  const text = String(ipi || "").trim();
+  if (!text) return "";
+  if (/^(pending|n\/a|na|none|tbd)$/i.test(text)) return "Pending";
+  return "Entered";
+}
+
+function inferPublisherMode(publisherName) {
+  const text = String(publisherName || "").trim();
+  if (!text) return "";
+  if (/^(self[-\s]?published|self)$/i.test(text)) return "Self-published";
+  if (/^(no publisher|none|n\/a|na)$/i.test(text)) return "No publisher";
+  return "Named";
+}
+
+/**
+ * Resolve select modes for create/sign forms from stored contributor values.
+ * When fields are required and optional check-in values were left blank,
+ * default IPI to Pending and publisher to Self-published so the signer can
+ * submit without re-picking dropdowns.
+ */
+function choiceModesFromContributor(contributor = {}, { fieldsRequired = true } = {}) {
+  const proMode = String(contributor.proMode || "").trim() || inferProMode(contributor.pro);
+  const ipiMode = String(contributor.ipiMode || "").trim() || inferIpiMode(contributor.ipi)
+    || (fieldsRequired ? "Pending" : "");
+  const publisherMode = String(contributor.publisherMode || "").trim() || inferPublisherMode(contributor.publisherName)
+    || (fieldsRequired ? "Self-published" : "");
+  return {
+    proMode: proMode || (fieldsRequired ? "" : ""),
+    ipiMode,
+    publisherMode,
+    proOther: proMode === "Other" ? String(contributor.proOther || contributor.pro || "").trim() : ""
+  };
+}
+
 function normalizePro(value) {
   const text = String(value || "").trim();
   if (!text) return "";
@@ -105,6 +150,10 @@ module.exports = {
   IPI_OPTIONS,
   PUBLISHER_OPTIONS,
   applyContributorFieldChoices,
+  choiceModesFromContributor,
+  inferIpiMode,
+  inferProMode,
+  inferPublisherMode,
   normalizeIpi,
   normalizePro,
   normalizePublisherIpi,

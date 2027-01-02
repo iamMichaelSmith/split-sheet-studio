@@ -103,8 +103,10 @@ const {
   IPI_OPTIONS,
   PUBLISHER_OPTIONS,
   applyContributorFieldChoices,
+  choiceModesFromContributor,
   pdfFieldLabel
 } = require("./services/contributor-fields");
+const { csvCell } = require("./services/csv-format");
 const { clientIpKey: trustedClientIpKey, trustProxyHops, trustedClientIp } = require("./services/client-ip");
 const { createMonitoring } = require("./services/monitoring");
 const { getFreeSplitSheetTemplatePdfBuffer } = require("./services/free-template-pdf");
@@ -291,6 +293,10 @@ const stripeEnabled = Boolean(stripeClient);
 app.set("view engine", "ejs");
 app.set("views", path.join(__dirname, "views"));
 app.locals.siteSchema = require("./content/site-schema");
+app.locals.PRO_OPTIONS = PRO_OPTIONS;
+app.locals.IPI_OPTIONS = IPI_OPTIONS;
+app.locals.PUBLISHER_OPTIONS = PUBLISHER_OPTIONS;
+app.locals.choiceModesFromContributor = choiceModesFromContributor;
 if (trustProxy) {
   // Cloudflare Tunnel → Caddy → Node is typically two hops (override with TRUST_PROXY_HOPS).
   app.set("trust proxy", proxyHopCount || 2);
@@ -2333,10 +2339,6 @@ function escapeXml(value) {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&apos;");
-}
-
-function csvCell(value) {
-  return `"${String(value ?? "").replace(/"/g, '""')}"`;
 }
 
 function publicNavModel() {

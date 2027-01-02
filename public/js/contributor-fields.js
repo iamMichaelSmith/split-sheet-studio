@@ -110,9 +110,12 @@
     if (source.publisherName != null) setValue(rootNode, "publisherName", source.publisherName);
     if (source.publisherIpi != null) setValue(rootNode, "publisherIpi", source.publisherIpi);
 
+    const required = Boolean(rootNode.querySelector("select[name='proMode'][required], select[name='ipiMode'][required], select[name='publisherMode'][required]"));
     const proMode = source.proMode || inferProMode(source.pro != null ? source.pro : valueOf(rootNode, "pro"));
-    const ipiMode = source.ipiMode || inferIpiMode(source.ipi != null ? source.ipi : valueOf(rootNode, "ipi"));
-    const publisherMode = source.publisherMode || inferPublisherMode(source.publisherName != null ? source.publisherName : valueOf(rootNode, "publisherName"));
+    const ipiMode = source.ipiMode || inferIpiMode(source.ipi != null ? source.ipi : valueOf(rootNode, "ipi"))
+      || (required ? "Pending" : "");
+    const publisherMode = source.publisherMode || inferPublisherMode(source.publisherName != null ? source.publisherName : valueOf(rootNode, "publisherName"))
+      || (required ? "Self-published" : "");
     if (proMode) setValue(rootNode, "proMode", proMode);
     if (ipiMode) setValue(rootNode, "ipiMode", ipiMode);
     if (publisherMode) setValue(rootNode, "publisherMode", publisherMode);

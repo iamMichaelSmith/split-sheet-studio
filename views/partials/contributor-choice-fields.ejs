@@ -3,6 +3,13 @@
   const choiceRequired = typeof fieldsRequired === 'undefined' ? true : Boolean(fieldsRequired);
   const choiceShowPublisher = typeof showPublisher === 'undefined' ? true : Boolean(showPublisher);
   const choicePrefix = typeof fieldIdPrefix !== 'undefined' ? String(fieldIdPrefix) : 'contributor';
+  const choiceModesFn = (typeof choiceModesFromContributor === 'function')
+    ? choiceModesFromContributor
+    : require('../../services/contributor-fields').choiceModesFromContributor;
+  const modes = choiceModesFn(choiceValues, { fieldsRequired: choiceRequired });
+  const selectedProMode = modes.proMode || "";
+  const selectedIpiMode = modes.ipiMode || "";
+  const selectedPublisherMode = modes.publisherMode || "";
   const proChoices = (typeof PRO_OPTIONS !== 'undefined' && Array.isArray(PRO_OPTIONS) && PRO_OPTIONS.length)
     ? PRO_OPTIONS
     : [
@@ -29,10 +36,11 @@
         { value: "No publisher", label: "No publisher / not administering publishing yet" },
         { value: "Named", label: "Named publisher (enter below)" }
       ];
-  const currentPro = String(choiceValues.pro || "");
-  const currentIpi = String(choiceValues.ipi || "");
-  const currentPublisher = String(choiceValues.publisherName || "");
+  const currentPro = String(choiceValues.pro || selectedProMode || "");
+  const currentIpi = String(choiceValues.ipi || (selectedIpiMode === "Pending" ? "Pending" : "") || "");
+  const currentPublisher = String(choiceValues.publisherName || (selectedPublisherMode === "Self-published" || selectedPublisherMode === "No publisher" ? selectedPublisherMode : "") || "");
   const currentPublisherIpi = String(choiceValues.publisherIpi || "");
+  const currentProOther = String(modes.proOther || "");
 %>
 <div class="contributor-choice-fields" data-contributor-fields>
   <div class="row">
@@ -40,13 +48,13 @@
       <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-proMode">PRO</label>
       <select id="<%= choicePrefix %>-proMode" name="proMode" <%= choiceRequired ? 'required' : '' %>>
         <% proChoices.forEach(function(option){ %>
-          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= option.value === selectedProMode ? 'selected' : (!selectedProMode && !option.value ? 'selected' : '') %>><%= option.label %></option>
         <% }) %>
       </select>
       <p class="small field-hint">PRO means Performance Rights Organization, such as ASCAP, BMI, or SESAC. Choose “Not registered” if you have not joined one yet.</p>
-      <div data-choice-extra="proOther" hidden>
+      <div data-choice-extra="proOther" <%= selectedProMode === 'Other' ? '' : 'hidden' %>>
         <label for="<%= choicePrefix %>-proOther">PRO name</label>
-        <input id="<%= choicePrefix %>-proOther" name="proOther" placeholder="Enter your PRO">
+        <input id="<%= choicePrefix %>-proOther" name="proOther" placeholder="Enter your PRO" value="<%= currentProOther %>">
       </div>
       <input type="hidden" name="pro" value="<%= currentPro %>">
     </div>
@@ -54,13 +62,13 @@
       <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-ipiMode">IPI / CAE</label>
       <select id="<%= choicePrefix %>-ipiMode" name="ipiMode" <%= choiceRequired ? 'required' : '' %>>
         <% ipiChoices.forEach(function(option){ %>
-          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+          <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= option.value === selectedIpiMode ? 'selected' : (!selectedIpiMode && !option.value ? 'selected' : '') %>><%= option.label %></option>
         <% }) %>
       </select>
       <p class="small field-hint">IPI/CAE is the number your PRO assigns. Choose Pending if you do not have it yet.</p>
-      <div data-choice-extra="ipi" hidden>
+      <div data-choice-extra="ipi" <%= selectedIpiMode === 'Entered' ? '' : 'hidden' %>>
         <label for="<%= choicePrefix %>-ipi">IPI number</label>
-        <input id="<%= choicePrefix %>-ipi" name="ipi" value="<%= currentIpi %>" inputmode="numeric" placeholder="IPI / CAE number">
+        <input id="<%= choicePrefix %>-ipi" name="ipi" value="<%= currentIpi === 'Pending' ? '' : currentIpi %>" inputmode="numeric" placeholder="IPI / CAE number" <%= selectedIpiMode === 'Entered' ? 'required' : '' %>>
       </div>
     </div>
   </div>
@@ -70,22 +78,22 @@
         <label class="<%= choiceRequired ? 'label-required' : '' %>" for="<%= choicePrefix %>-publisherMode">Publisher</label>
         <select id="<%= choicePrefix %>-publisherMode" name="publisherMode" <%= choiceRequired ? 'required' : '' %>>
           <% publisherChoices.forEach(function(option){ %>
-            <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= !option.value ? 'selected' : '' %>><%= option.label %></option>
+            <option value="<%= option.value %>" <%= option.disabled ? 'disabled' : '' %> <%= option.value === selectedPublisherMode ? 'selected' : (!selectedPublisherMode && !option.value ? 'selected' : '') %>><%= option.label %></option>
           <% }) %>
         </select>
         <p class="small field-hint">Self-published means you control your own publishing share. Choose a named publisher only if a company administers that share.</p>
-        <div data-choice-extra="publisherName" hidden>
+        <div data-choice-extra="publisherName" <%= selectedPublisherMode === 'Named' ? '' : 'hidden' %>>
           <label for="<%= choicePrefix %>-publisherName">Publisher name</label>
-          <input id="<%= choicePrefix %>-publisherName" name="publisherName" value="<%= currentPublisher %>" placeholder="Publisher legal name">
+          <input id="<%= choicePrefix %>-publisherName" name="publisherName" value="<%= selectedPublisherMode === 'Named' ? currentPublisher : '' %>" placeholder="Publisher legal name" <%= selectedPublisherMode === 'Named' ? 'required' : '' %>>
         </div>
       </div>
-      <div data-choice-extra="publisherIpi">
+      <div data-choice-extra="publisherIpi" <%= (selectedPublisherMode === 'Named' || !selectedPublisherMode) ? '' : 'hidden' %>>
         <label for="<%= choicePrefix %>-publisherIpi">Publisher IPI <span class="field-optional">(optional)</span></label>
         <input id="<%= choicePrefix %>-publisherIpi" name="publisherIpi" value="<%= currentPublisherIpi %>" placeholder="N/A if none">
       </div>
     </div>
   <% } else { %>
-    <input type="hidden" name="publisherMode" value="<%= currentPublisher ? '' : 'No publisher' %>">
+    <input type="hidden" name="publisherMode" value="<%= selectedPublisherMode || (currentPublisher ? '' : 'No publisher') %>">
     <input type="hidden" name="publisherName" value="<%= currentPublisher %>">
     <input type="hidden" name="publisherIpi" value="<%= currentPublisherIpi %>">
   <% } %>
